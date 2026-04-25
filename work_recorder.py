@@ -224,13 +224,12 @@ class DatabaseManager:
         query = '''
             SELECT 
                 wr.date,
-                wr.task_count,
                 COUNT(DISTINCT wr.id) as work_count,
                 SUM(CASE WHEN t.status = '已通过' THEN 1 ELSE 0 END) as passed_count,
                 SUM(CASE WHEN t.status = '已拒绝' THEN 1 ELSE 0 END) as rejected_count,
                 SUM(CASE WHEN t.status = '待审核' THEN 1 ELSE 0 END) as pending_count
             FROM work_records wr
-            LEFT JOIN tasks t ON wr.id = t.record_id
+            INNER JOIN tasks t ON wr.id = t.record_id
             WHERE 1=1
         '''
         params = []
@@ -240,8 +239,8 @@ class DatabaseManager:
             params.append(filter_date)
         
         query += '''
-            GROUP BY wr.date, wr.task_count
-            ORDER BY wr.date DESC, wr.task_count ASC
+            GROUP BY wr.date
+            ORDER BY wr.date DESC
         '''
         
         cursor.execute(query, params)
@@ -249,10 +248,10 @@ class DatabaseManager:
         
         date_stats = {}
         for row in results:
-            date, task_count, work_count, passed, rejected, pending = row
+            date, work_count, passed, rejected, pending = row
             if date not in date_stats:
                 date_stats[date] = {}
-            date_stats[date][task_count] = {
+            date_stats[date][1] = {
                 'work_count': work_count,
                 'passed': passed,
                 'rejected': rejected,
@@ -616,6 +615,7 @@ class WorkRecorderApp(QMainWindow):
         self.date_edit.setCalendarPopup(True)
         self.date_edit.setDate(QDate.currentDate())
         self.date_edit.setDisplayFormat("yyyy-MM-dd")
+        self.date_edit.setMinimumWidth(150)
         input_layout.addWidget(self.date_edit, 0, 1)
 
         input_layout.addWidget(QLabel("星级 (0-5):"), 0, 2)
@@ -768,7 +768,10 @@ class WorkRecorderApp(QMainWindow):
             row_layout.setSpacing(8)
             
             task_input = QLineEdit()
-            task_input.setPlaceholderText(f"任务 {i+1} 名称（可选）")
+            if i == 0:
+                task_input.setPlaceholderText("工作名称（可选）")
+            else:
+                task_input.setPlaceholderText(f"小任务 {i} 名称（可选）")
             row_layout.addWidget(task_input, stretch=3)
             
             status_combo = QComboBox()
@@ -832,16 +835,15 @@ class WorkRecorderApp(QMainWindow):
         date_header.setMinimumWidth(100)
         header_layout.addWidget(date_header)
         
-        for tc in range(1, 6):
-            tc_label = QLabel(f"{tc}条任务")
-            tc_label.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
-            tc_label.setMinimumWidth(80)
-            tc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            header_layout.addWidget(tc_label)
+        work_count_header = QLabel("工作数量")
+        work_count_header.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+        work_count_header.setMinimumWidth(80)
+        work_count_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header_layout.addWidget(work_count_header)
         
         status_header = QLabel("状态统计")
         status_header.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
-        status_header.setMinimumWidth(150)
+        status_header.setMinimumWidth(200)
         status_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header_layout.addWidget(status_header)
         
@@ -861,52 +863,39 @@ class WorkRecorderApp(QMainWindow):
             date_label.setMinimumWidth(100)
             row_layout.addWidget(date_label)
             
-            total_passed = 0
-            total_rejected = 0
-            total_pending = 0
-            
-            for tc in range(1, 6):
-                if tc in stats:
-                    tc_stats = stats[tc]
-                    work_count = tc_stats['work_count']
-                    
-                    tc_label = QLabel(f"{work_count}个工作")
-                    tc_label.setFont(QFont("Microsoft YaHei", 9))
-                    tc_label.setMinimumWidth(80)
-                    tc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                    
-                    if work_count > 0:
-                        tc_label.setStyleSheet("color: #3498db; font-weight: bold;")
-                    
-                    row_layout.addWidget(tc_label)
-                    
-                    total_passed += tc_stats['passed']
-                    total_rejected += tc_stats['rejected']
-                    total_pending += tc_stats['pending']
-                else:
-                    empty_label = QLabel("-")
-                    empty_label.setFont(QFont("Microsoft YaHei", 9))
-                    empty_label.setMinimumWidth(80)
-                    empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                    empty_label.setStyleSheet("color: #95a5a6;")
-                    row_layout.addWidget(empty_label)
-            
-            status_text = f"通过:{total_passed} 拒绝:{total_rejected} 待审核:{total_pending}"
-            status_label = QLabel(status_text)
-            status_label.setFont(QFont("Microsoft YaHei", 9))
-            status_label.setMinimumWidth(150)
-            status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            
-            status_color = "#333333"
-            if total_passed > total_rejected and total_passed > total_pending:
-                status_color = "#27ae60"
-            elif total_rejected > total_passed and total_rejected > total_pending:
-                status_color = "#e74c3c"
-            elif total_pending > total_passed and total_pending > total_rejected:
-                status_color = "#f39c12"
-            
-            status_label.setStyleSheet(f"color: {status_color};")
-            row_layout.addWidget(status_label)
+            if 1 in stats:
+                tc_stats = stats[1]
+                work_count = tc_stats['work_count']
+                total_passed = tc_stats['passed']
+                total_rejected = tc_stats['rejected']
+                total_pending = tc_stats['pending']
+                
+                work_count_label = QLabel(f"{work_count}")
+                work_count_label.setFont(QFont("Microsoft YaHei", 9))
+                work_count_label.setMinimumWidth(80)
+                work_count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                
+                if work_count > 0:
+                    work_count_label.setStyleSheet("color: #3498db; font-weight: bold;")
+                
+                row_layout.addWidget(work_count_label)
+                
+                status_text = f"✅{total_passed} ❌{total_rejected} ⏳{total_pending}"
+                status_label = QLabel(status_text)
+                status_label.setFont(QFont("Microsoft YaHei", 9))
+                status_label.setMinimumWidth(200)
+                status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                
+                status_color = "#333333"
+                if total_passed > total_rejected and total_passed > total_pending:
+                    status_color = "#27ae60"
+                elif total_rejected > total_passed and total_rejected > total_pending:
+                    status_color = "#e74c3c"
+                elif total_pending > total_passed and total_pending > total_rejected:
+                    status_color = "#f39c12"
+                
+                status_label.setStyleSheet(f"color: {status_color};")
+                row_layout.addWidget(status_label)
             
             row_layout.addStretch()
             self.stats_layout.addWidget(row_widget)
