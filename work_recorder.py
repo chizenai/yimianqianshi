@@ -36,7 +36,7 @@ class DatabaseManager:
             CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 record_id INTEGER NOT NULL,
-                task_name TEXT NOT NULL,
+                task_name TEXT,
                 status TEXT NOT NULL DEFAULT '待审核',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (record_id) REFERENCES work_records (id)
@@ -45,7 +45,7 @@ class DatabaseManager:
         conn.commit()
         conn.close()
 
-    def add_work_record(self, date, rating, task_count, task_names):
+    def add_work_record(self, date, rating, task_count, tasks_data):
         conn = self.get_connection()
         cursor = conn.cursor()
         cursor.execute(
@@ -53,10 +53,10 @@ class DatabaseManager:
             (date, rating, task_count)
         )
         record_id = cursor.lastrowid
-        for task_name in task_names:
+        for task_name, task_status in tasks_data:
             cursor.execute(
-                "INSERT INTO tasks (record_id, task_name, status) VALUES (?, ?, '待审核')",
-                (record_id, task_name)
+                "INSERT INTO tasks (record_id, task_name, status) VALUES (?, ?, ?)",
+                (record_id, task_name if task_name else None, task_status)
             )
         conn.commit()
         conn.close()
@@ -129,6 +129,48 @@ class DatabaseManager:
         dates = [row[0] for row in cursor.fetchall()]
         conn.close()
         return dates
+
+    def get_task_count_statistics(self):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        query = '''
+            SELECT 
+                wr.date,
+                wr.task_count,
+                COUNT(DISTINCT wr.id) as work_count,
+                SUM(CASE WHEN t.status = '已通过' THEN 1 ELSE 0 END) as passed_count,
+                SUM(CASE WHEN t.status = '已拒绝' THEN 1 ELSE 0 END) as rejected_count,
+                SUM(CASE WHEN t.status = '待审核' THEN 1 ELSE 0 END) as pending_count
+            FROM work_records wr
+            LEFT JOIN tasks t ON wr.id = t.record_id
+            GROUP BY wr.date, wr.task_count
+            ORDER BY wr.date DESC, wr.task_count ASC
+        '''
+        
+        cursor.execute(query)
+        results = cursor.fetchall()
+        conn.close()
+        
+        date_stats = {}
+        for row in results:
+            date, task_count, work_count, passed, rejected, pending = row
+            if date not in date_stats:
+                date_stats[date] = {
+                    1: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0},
+                    2: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0},
+                    3: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0},
+                    4: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0},
+                    5: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0}
+                }
+            date_stats[date][task_count] = {
+                'work_count': work_count,
+                'passed': passed,
+                'rejected': rejected,
+                'pending': pending
+            }
+        
+        return date_stats
 
     def export_to_csv(self, file_path):
         conn = self.get_connection()
@@ -216,7 +258,7 @@ class WorkRecorderApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.db = DatabaseManager()
-        self.task_inputs = []
+        self.task_widgets = []  # 存储 (task_name_input, status_combo) 元组
         self.init_ui()
         self.refresh_all()
         
@@ -318,7 +360,7 @@ class WorkRecorderApp(QMainWindow):
         right_panel = self.create_right_panel()
         splitter.addWidget(right_panel)
         
-        splitter.setSizes([500, 700])
+        splitter.setSizes([650, 550])
         main_layout.addWidget(splitter)
 
     def create_statistics_panel(self):
@@ -331,26 +373,26 @@ class WorkRecorderApp(QMainWindow):
             }
         """)
         layout = QHBoxLayout(frame)
-        layout.setContentsMargins(15, 8, 15, 8)
-        layout.setSpacing(30)
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(20)
 
         title_label = QLabel("统计:")
-        title_label.setFont(QFont("Microsoft YaHei", 10))
+        title_label.setFont(QFont("Microsoft YaHei", 9))
         title_label.setStyleSheet("color: #6c757d;")
         layout.addWidget(title_label)
 
         self.today_passed_label = QLabel("今日通过: 0")
-        self.today_passed_label.setFont(QFont("Microsoft YaHei", 10))
+        self.today_passed_label.setFont(QFont("Microsoft YaHei", 9))
         self.today_passed_label.setStyleSheet("color: #27ae60;")
         layout.addWidget(self.today_passed_label)
 
         self.total_tasks_label = QLabel("总任务: 0")
-        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 10))
+        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 9))
         self.total_tasks_label.setStyleSheet("color: #3498db;")
         layout.addWidget(self.total_tasks_label)
 
         self.pending_label = QLabel("待审核: 0")
-        self.pending_label.setFont(QFont("Microsoft YaHei", 10))
+        self.pending_label.setFont(QFont("Microsoft YaHei", 9))
         self.pending_label.setStyleSheet("color: #f39c12;")
         layout.addWidget(self.pending_label)
 
@@ -435,6 +477,20 @@ class WorkRecorderApp(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
+        stats_overview_group = QGroupBox("📊 统计概览")
+        stats_overview_layout = QVBoxLayout(stats_overview_group)
+        
+        self.stats_scroll = QScrollArea()
+        self.stats_scroll.setWidgetResizable(True)
+        self.stats_scroll.setMaximumHeight(200)
+        self.stats_container = QWidget()
+        self.stats_layout = QVBoxLayout(self.stats_container)
+        self.stats_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.stats_scroll.setWidget(self.stats_container)
+        stats_overview_layout.addWidget(self.stats_scroll)
+        
+        layout.addWidget(stats_overview_group)
+
         filter_group = QGroupBox("🔍 筛选条件")
         filter_layout = QHBoxLayout(filter_group)
         filter_layout.setSpacing(10)
@@ -480,35 +536,49 @@ class WorkRecorderApp(QMainWindow):
         return panel
 
     def update_task_inputs(self):
-        for inp in self.task_inputs:
-            inp.deleteLater()
-        self.task_inputs.clear()
+        for widget in self.task_widgets:
+            widget[0].deleteLater()
+            widget[1].deleteLater()
+            if widget[2]:
+                widget[2].deleteLater()
+        self.task_widgets.clear()
 
         count = self.task_count_spin.value()
         for i in range(count):
+            task_row = QWidget()
+            row_layout = QHBoxLayout(task_row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(8)
+            
             task_input = QLineEdit()
-            task_input.setPlaceholderText(f"任务 {i+1} 名称")
-            self.task_inputs.append(task_input)
-            self.tasks_layout.addWidget(task_input)
+            task_input.setPlaceholderText(f"任务 {i+1} 名称（可选）")
+            row_layout.addWidget(task_input, stretch=3)
+            
+            status_combo = QComboBox()
+            status_combo.addItems(['待审核', '已通过', '已拒绝'])
+            status_combo.setMinimumWidth(100)
+            row_layout.addWidget(status_combo, stretch=1)
+            
+            self.task_widgets.append((task_input, status_combo, task_row))
+            self.tasks_layout.addWidget(task_row)
 
     def submit_record(self):
         date = self.date_edit.date().toString("yyyy-MM-dd")
         rating = self.rating_spin.value()
         task_count = self.task_count_spin.value()
         
-        task_names = []
-        for inp in self.task_inputs:
-            name = inp.text().strip()
-            if not name:
-                QMessageBox.warning(self, "警告", "请填写所有任务名称！")
-                return
-            task_names.append(name)
+        tasks_data = []
+        for task_input, status_combo, _ in self.task_widgets:
+            task_name = task_input.text().strip()
+            task_status = status_combo.currentText()
+            tasks_data.append((task_name, task_status))
         
         try:
-            self.db.add_work_record(date, rating, task_count, task_names)
+            self.db.add_work_record(date, rating, task_count, tasks_data)
             QMessageBox.information(self, "成功", "工作记录已保存！")
-            for inp in self.task_inputs:
-                inp.clear()
+            for task_input, status_combo, _ in self.task_widgets:
+                task_input.clear()
+                status_combo.setCurrentIndex(0)
             self.refresh_all()
         except Exception as e:
             QMessageBox.critical(self, "错误", f"保存失败: {str(e)}")
@@ -518,6 +588,101 @@ class WorkRecorderApp(QMainWindow):
         self.refresh_pending()
         self.refresh_dates()
         self.refresh_history()
+        self.refresh_stats_overview()
+
+    def refresh_stats_overview(self):
+        for i in reversed(range(self.stats_layout.count())):
+            self.stats_layout.itemAt(i).widget().setParent(None)
+        
+        date_stats = self.db.get_task_count_statistics()
+        
+        if not date_stats:
+            empty_label = QLabel("暂无统计数据")
+            empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty_label.setStyleSheet("color: #7f8c8d; font-size: 12px; padding: 10px;")
+            self.stats_layout.addWidget(empty_label)
+            return
+        
+        header_widget = QWidget()
+        header_layout = QHBoxLayout(header_widget)
+        header_layout.setContentsMargins(5, 5, 5, 5)
+        header_layout.setSpacing(5)
+        
+        date_header = QLabel("日期")
+        date_header.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+        date_header.setMinimumWidth(100)
+        header_layout.addWidget(date_header)
+        
+        for tc in range(1, 6):
+            tc_label = QLabel(f"{tc}条任务")
+            tc_label.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+            tc_label.setMinimumWidth(80)
+            tc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            header_layout.addWidget(tc_label)
+        
+        status_header = QLabel("状态统计")
+        status_header.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+        status_header.setMinimumWidth(150)
+        status_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header_layout.addWidget(status_header)
+        
+        header_layout.addStretch()
+        self.stats_layout.addWidget(header_widget)
+        
+        for date in sorted(date_stats.keys(), reverse=True):
+            stats = date_stats[date]
+            
+            row_widget = QWidget()
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(5, 3, 5, 3)
+            row_layout.setSpacing(5)
+            
+            date_label = QLabel(date)
+            date_label.setFont(QFont("Microsoft YaHei", 9))
+            date_label.setMinimumWidth(100)
+            row_layout.addWidget(date_label)
+            
+            total_passed = 0
+            total_rejected = 0
+            total_pending = 0
+            
+            for tc in range(1, 6):
+                tc_stats = stats[tc]
+                work_count = tc_stats['work_count']
+                
+                tc_label = QLabel(f"{work_count}个工作")
+                tc_label.setFont(QFont("Microsoft YaHei", 9))
+                tc_label.setMinimumWidth(80)
+                tc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                
+                if work_count > 0:
+                    tc_label.setStyleSheet("color: #3498db; font-weight: bold;")
+                
+                row_layout.addWidget(tc_label)
+                
+                total_passed += tc_stats['passed']
+                total_rejected += tc_stats['rejected']
+                total_pending += tc_stats['pending']
+            
+            status_text = f"通过:{total_passed} 拒绝:{total_rejected} 待审核:{total_pending}"
+            status_label = QLabel(status_text)
+            status_label.setFont(QFont("Microsoft YaHei", 9))
+            status_label.setMinimumWidth(150)
+            status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            
+            status_color = "#333333"
+            if total_passed > total_rejected and total_passed > total_pending:
+                status_color = "#27ae60"
+            elif total_rejected > total_passed and total_rejected > total_pending:
+                status_color = "#e74c3c"
+            elif total_pending > total_passed and total_pending > total_rejected:
+                status_color = "#f39c12"
+            
+            status_label.setStyleSheet(f"color: {status_color};")
+            row_layout.addWidget(status_label)
+            
+            row_layout.addStretch()
+            self.stats_layout.addWidget(row_widget)
 
     def refresh_statistics(self):
         today_passed, total_tasks, pending = self.db.get_statistics()
