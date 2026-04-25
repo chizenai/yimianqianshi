@@ -174,6 +174,49 @@ class DatabaseManager:
         dates = [row[0] for row in cursor.fetchall()]
         return dates
 
+    def get_rating_statistics(self, filter_date=None):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        query = '''
+            SELECT 
+                wr.rating,
+                COUNT(DISTINCT wr.id) as work_count,
+                COUNT(t.id) as task_count,
+                SUM(CASE WHEN t.status = '已通过' THEN 1 ELSE 0 END) as passed_count,
+                SUM(CASE WHEN t.status = '已拒绝' THEN 1 ELSE 0 END) as rejected_count,
+                SUM(CASE WHEN t.status = '待审核' THEN 1 ELSE 0 END) as pending_count
+            FROM work_records wr
+            LEFT JOIN tasks t ON wr.id = t.record_id
+            WHERE 1=1
+        '''
+        params = []
+        
+        if filter_date and filter_date != "全部日期":
+            query += " AND wr.date = ?"
+            params.append(filter_date)
+        
+        query += '''
+            GROUP BY wr.rating
+            ORDER BY wr.rating DESC
+        '''
+        
+        cursor.execute(query, params)
+        results = cursor.fetchall()
+        
+        rating_stats = {}
+        for row in results:
+            rating, work_count, task_count, passed, rejected, pending = row
+            rating_stats[rating] = {
+                'work_count': work_count,
+                'task_count': task_count,
+                'passed': passed,
+                'rejected': rejected,
+                'pending': pending
+            }
+        
+        return rating_stats
+
     def get_task_count_statistics(self, filter_date=None):
         conn = self.get_connection()
         cursor = conn.cursor()
@@ -208,13 +251,7 @@ class DatabaseManager:
         for row in results:
             date, task_count, work_count, passed, rejected, pending = row
             if date not in date_stats:
-                date_stats[date] = {
-                    1: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0},
-                    2: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0},
-                    3: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0},
-                    4: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0},
-                    5: {'work_count': 0, 'passed': 0, 'rejected': 0, 'pending': 0}
-                }
+                date_stats[date] = {}
             date_stats[date][task_count] = {
                 'work_count': work_count,
                 'passed': passed,
@@ -538,6 +575,27 @@ class WorkRecorderApp(QMainWindow):
         row2_layout.addStretch()
         layout.addLayout(row2_layout)
 
+        rating_group = QGroupBox("⭐ 星级统计")
+        rating_layout = QVBoxLayout(rating_group)
+        rating_layout.setContentsMargins(10, 10, 10, 10)
+        rating_layout.setSpacing(5)
+        
+        self.rating_labels = {}
+        for rating in range(5, -1, -1):
+            stars = "⭐" * rating + "☆" * (5 - rating) if rating > 0 else "☆☆☆☆☆"
+            label = QLabel(f"{stars} ({rating}/5): 0个工作")
+            label.setFont(QFont("Microsoft YaHei", 9))
+            if rating >= 4:
+                label.setStyleSheet("color: #27ae60;")
+            elif rating >= 2:
+                label.setStyleSheet("color: #f39c12;")
+            else:
+                label.setStyleSheet("color: #95a5a6;")
+            self.rating_labels[rating] = label
+            rating_layout.addWidget(label)
+        
+        layout.addWidget(rating_group)
+
         return group
 
     def create_left_panel(self):
@@ -808,22 +866,30 @@ class WorkRecorderApp(QMainWindow):
             total_pending = 0
             
             for tc in range(1, 6):
-                tc_stats = stats[tc]
-                work_count = tc_stats['work_count']
-                
-                tc_label = QLabel(f"{work_count}个工作")
-                tc_label.setFont(QFont("Microsoft YaHei", 9))
-                tc_label.setMinimumWidth(80)
-                tc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                
-                if work_count > 0:
-                    tc_label.setStyleSheet("color: #3498db; font-weight: bold;")
-                
-                row_layout.addWidget(tc_label)
-                
-                total_passed += tc_stats['passed']
-                total_rejected += tc_stats['rejected']
-                total_pending += tc_stats['pending']
+                if tc in stats:
+                    tc_stats = stats[tc]
+                    work_count = tc_stats['work_count']
+                    
+                    tc_label = QLabel(f"{work_count}个工作")
+                    tc_label.setFont(QFont("Microsoft YaHei", 9))
+                    tc_label.setMinimumWidth(80)
+                    tc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    
+                    if work_count > 0:
+                        tc_label.setStyleSheet("color: #3498db; font-weight: bold;")
+                    
+                    row_layout.addWidget(tc_label)
+                    
+                    total_passed += tc_stats['passed']
+                    total_rejected += tc_stats['rejected']
+                    total_pending += tc_stats['pending']
+                else:
+                    empty_label = QLabel("-")
+                    empty_label.setFont(QFont("Microsoft YaHei", 9))
+                    empty_label.setMinimumWidth(80)
+                    empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    empty_label.setStyleSheet("color: #95a5a6;")
+                    row_layout.addWidget(empty_label)
             
             status_text = f"通过:{total_passed} 拒绝:{total_rejected} 待审核:{total_pending}"
             status_label = QLabel(status_text)
@@ -859,6 +925,19 @@ class WorkRecorderApp(QMainWindow):
         self.total_tasks_label.setText(f"📋 总任务数: {total_tasks}")
         self.pending_label.setText(f"⏳ 待审核: {pending}")
         self.rejected_label.setText(f"❌ 已拒绝: {rejected}")
+        
+        if hasattr(self, 'rating_labels'):
+            rating_filter = self.stats_date_filter.currentText() if hasattr(self, 'stats_date_filter') else None
+            rating_stats = self.db.get_rating_statistics(rating_filter)
+            
+            for rating in range(5, -1, -1):
+                if rating in rating_stats:
+                    work_count = rating_stats[rating]['work_count']
+                else:
+                    work_count = 0
+                
+                stars = "⭐" * rating + "☆" * (5 - rating) if rating > 0 else "☆☆☆☆☆"
+                self.rating_labels[rating].setText(f"{stars} ({rating}/5): {work_count}个工作")
     
     def refresh_statistics_with_filter(self):
         self.refresh_statistics()
@@ -1056,11 +1135,18 @@ class WorkRecorderApp(QMainWindow):
             QMessageBox.information(self, "成功", "所有待审核任务已拒绝")
 
     def toggle_select_all(self, state):
-        checked = state == Qt.CheckState.Checked
+        try:
+            checked = Qt.CheckState(state) == Qt.CheckState.Checked
+        except (TypeError, ValueError):
+            checked = bool(state)
+        
         for i in range(self.history_list_layout.count()):
             widget = self.history_list_layout.itemAt(i).widget()
-            if widget and hasattr(widget, 'set_checked'):
-                widget.set_checked(checked)
+            if widget is not None:
+                if isinstance(widget, CardWidget):
+                    widget.set_checked(checked)
+                elif hasattr(widget, 'set_checked') and hasattr(widget, 'is_checked'):
+                    widget.set_checked(checked)
 
     def delete_selected_tasks(self):
         selected_task_ids = []
