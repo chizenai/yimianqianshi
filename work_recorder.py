@@ -58,18 +58,23 @@ class DatabaseManager:
     def add_work_record(self, date, rating, task_count, tasks_data):
         conn = self.get_connection()
         cursor = conn.cursor()
-        cursor.execute(
-            "INSERT INTO work_records (date, rating, task_count) VALUES (?, ?, ?)",
-            (date, rating, task_count)
-        )
-        record_id = cursor.lastrowid
-        for task_name, task_status in tasks_data:
+        try:
             cursor.execute(
-                "INSERT INTO tasks (record_id, task_name, status) VALUES (?, ?, ?)",
-                (record_id, task_name if task_name else None, task_status)
+                "INSERT INTO work_records (date, rating, task_count) VALUES (?, ?, ?)",
+                (date, rating, task_count)
             )
-        conn.commit()
-        return record_id
+            record_id = cursor.lastrowid
+            for task_name, task_status in tasks_data:
+                final_task_name = task_name if task_name else ""
+                cursor.execute(
+                    "INSERT INTO tasks (record_id, task_name, status) VALUES (?, ?, ?)",
+                    (record_id, final_task_name, task_status)
+                )
+            conn.commit()
+            return record_id
+        except Exception as e:
+            conn.rollback()
+            raise
 
     def get_pending_tasks(self):
         conn = self.get_connection()
@@ -108,8 +113,12 @@ class DatabaseManager:
     def update_task_status(self, task_id, status):
         conn = self.get_connection()
         cursor = conn.cursor()
-        cursor.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
-        conn.commit()
+        try:
+            cursor.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            raise
 
     def get_statistics(self, filter_date=None):
         if filter_date is None:
@@ -222,29 +231,33 @@ class DatabaseManager:
         conn = self.get_connection()
         cursor = conn.cursor()
         
-        placeholders = ','.join(['?' for _ in task_ids])
-        
-        cursor.execute(f'''
-            SELECT DISTINCT record_id FROM tasks WHERE id IN ({placeholders})
-        ''', task_ids)
-        record_ids = [row[0] for row in cursor.fetchall()]
-        
-        cursor.execute(f'''
-            DELETE FROM tasks WHERE id IN ({placeholders})
-        ''', task_ids)
-        
-        for record_id in record_ids:
-            cursor.execute('''
-                SELECT COUNT(*) FROM tasks WHERE record_id = ?
-            ''', (record_id,))
-            task_count = cursor.fetchone()[0]
+        try:
+            placeholders = ','.join(['?' for _ in task_ids])
             
-            if task_count == 0:
+            cursor.execute(f'''
+                SELECT DISTINCT record_id FROM tasks WHERE id IN ({placeholders})
+            ''', task_ids)
+            record_ids = [row[0] for row in cursor.fetchall()]
+            
+            cursor.execute(f'''
+                DELETE FROM tasks WHERE id IN ({placeholders})
+            ''', task_ids)
+            
+            for record_id in record_ids:
                 cursor.execute('''
-                    DELETE FROM work_records WHERE id = ?
+                    SELECT COUNT(*) FROM tasks WHERE record_id = ?
                 ''', (record_id,))
-        
-        conn.commit()
+                task_count = cursor.fetchone()[0]
+                
+                if task_count == 0:
+                    cursor.execute('''
+                        DELETE FROM work_records WHERE id = ?
+                    ''', (record_id,))
+            
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            raise
 
     def export_to_csv(self, file_path, filter_date=None, filter_status=None):
         conn = self.get_connection()
@@ -375,6 +388,12 @@ class WorkRecorderApp(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_statistics)
         self.timer.start(5000)
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        if hasattr(self, 'db') and self.db:
+            self.db.close()
+        event.accept()
 
     def init_ui(self):
         self.setWindowTitle("工作记录器")
