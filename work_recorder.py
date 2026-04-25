@@ -1,0 +1,685 @@
+import sys
+import sqlite3
+import csv
+from datetime import datetime
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QPushButton, QLineEdit, QSpinBox, QDateEdit, QComboBox,
+    QListWidget, QListWidgetItem, QGroupBox, QFrame, QScrollArea,
+    QGridLayout, QMessageBox, QFileDialog, QSplitter
+)
+from PyQt6.QtCore import Qt, QDate, QTimer
+from PyQt6.QtGui import QFont
+
+
+class DatabaseManager:
+    def __init__(self, db_name="work_records.db"):
+        self.db_name = db_name
+        self.init_database()
+
+    def get_connection(self):
+        return sqlite3.connect(self.db_name)
+
+    def init_database(self):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS work_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                rating INTEGER NOT NULL DEFAULT 0,
+                task_count INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                record_id INTEGER NOT NULL,
+                task_name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT '待审核',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (record_id) REFERENCES work_records (id)
+            )
+        ''')
+        conn.commit()
+        conn.close()
+
+    def add_work_record(self, date, rating, task_count, task_names):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO work_records (date, rating, task_count) VALUES (?, ?, ?)",
+            (date, rating, task_count)
+        )
+        record_id = cursor.lastrowid
+        for task_name in task_names:
+            cursor.execute(
+                "INSERT INTO tasks (record_id, task_name, status) VALUES (?, ?, '待审核')",
+                (record_id, task_name)
+            )
+        conn.commit()
+        conn.close()
+        return record_id
+
+    def get_pending_tasks(self):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT t.id, t.task_name, t.status, wr.date, wr.rating
+            FROM tasks t
+            JOIN work_records wr ON t.record_id = wr.id
+            WHERE t.status = '待审核'
+            ORDER BY wr.date DESC, t.id ASC
+        ''')
+        results = cursor.fetchall()
+        conn.close()
+        return results
+
+    def get_all_tasks(self, filter_date=None, filter_status=None):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        query = '''
+            SELECT t.id, t.task_name, t.status, wr.date, wr.rating
+            FROM tasks t
+            JOIN work_records wr ON t.record_id = wr.id
+            WHERE 1=1
+        '''
+        params = []
+        if filter_date:
+            query += " AND wr.date = ?"
+            params.append(filter_date)
+        if filter_status:
+            query += " AND t.status = ?"
+            params.append(filter_status)
+        query += " ORDER BY wr.date DESC, t.id ASC"
+        cursor.execute(query, params)
+        results = cursor.fetchall()
+        conn.close()
+        return results
+
+    def update_task_status(self, task_id, status):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
+        conn.commit()
+        conn.close()
+
+    def get_statistics(self):
+        today = datetime.now().strftime("%Y-%m-%d")
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT COUNT(*) FROM tasks t
+            JOIN work_records wr ON t.record_id = wr.id
+            WHERE wr.date = ? AND t.status = '已通过'
+        ''', (today,))
+        today_passed = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM tasks")
+        total_tasks = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = '待审核'")
+        pending_count = cursor.fetchone()[0]
+        conn.close()
+        return today_passed, total_tasks, pending_count
+
+    def get_all_dates(self):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT DISTINCT date FROM work_records ORDER BY date DESC")
+        dates = [row[0] for row in cursor.fetchall()]
+        conn.close()
+        return dates
+
+    def export_to_csv(self, file_path):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT wr.id, wr.date, wr.rating, t.id, t.task_name, t.status
+            FROM tasks t
+            JOIN work_records wr ON t.record_id = wr.id
+            ORDER BY wr.date DESC, t.id ASC
+        ''')
+        data = cursor.fetchall()
+        conn.close()
+        
+        with open(file_path, 'w', newline='', encoding='utf-8-sig') as f:
+            writer = csv.writer(f)
+            writer.writerow(['记录ID', '日期', '星级', '任务ID', '任务名称', '状态'])
+            for row in data:
+                writer.writerow(row)
+
+
+class ShadowFrame(QFrame):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFrameStyle(QFrame.Shape.StyledPanel | QFrame.Shadow.Raised)
+        self.setStyleSheet("""
+            QFrame {
+                background-color: #ffffff;
+                border: 2px solid #333333;
+                border-radius: 8px;
+            }
+        """)
+
+
+class CardWidget(QWidget):
+    def __init__(self, task_id, task_name, status, date, rating, parent=None):
+        super().__init__(parent)
+        self.task_id = task_id
+        self.task_name = task_name
+        self.status = status
+        self.date = date
+        self.rating = rating
+        self.init_ui()
+
+    def init_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        
+        frame = ShadowFrame(self)
+        frame_layout = QVBoxLayout(frame)
+        frame_layout.setContentsMargins(15, 15, 15, 15)
+        
+        header_layout = QHBoxLayout()
+        date_label = QLabel(f"📅 {self.date}")
+        date_label.setFont(QFont("Microsoft YaHei", 10))
+        header_layout.addWidget(date_label)
+        header_layout.addStretch()
+        
+        status_color = {
+            '待审核': '#f39c12',
+            '已通过': '#27ae60',
+            '已拒绝': '#e74c3c'
+        }.get(self.status, '#333333')
+        
+        status_label = QLabel(f"● {self.status}")
+        status_label.setFont(QFont("Microsoft YaHei", 10, QFont.Weight.Bold))
+        status_label.setStyleSheet(f"color: {status_color};")
+        header_layout.addWidget(status_label)
+        
+        frame_layout.addLayout(header_layout)
+        
+        task_label = QLabel(f"📝 {self.task_name}")
+        task_label.setFont(QFont("Microsoft YaHei", 11))
+        task_label.setWordWrap(True)
+        frame_layout.addWidget(task_label)
+        
+        stars = "⭐" * self.rating + "☆" * (5 - self.rating) if self.rating > 0 else "☆☆☆☆☆"
+        rating_label = QLabel(f"评级: {stars} ({self.rating}/5)")
+        rating_label.setFont(QFont("Microsoft YaHei", 10))
+        frame_layout.addWidget(rating_label)
+        
+        layout.addWidget(frame)
+
+
+class WorkRecorderApp(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.db = DatabaseManager()
+        self.task_inputs = []
+        self.init_ui()
+        self.refresh_all()
+        
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh_statistics)
+        self.timer.start(5000)
+
+    def init_ui(self):
+        self.setWindowTitle("工作记录器")
+        self.setMinimumSize(1200, 800)
+        self.setStyleSheet("""
+            QMainWindow {
+                background-color: #f5f6fa;
+            }
+            QLabel {
+                font-family: 'Microsoft YaHei';
+                color: #2c3e50;
+            }
+            QPushButton {
+                font-family: 'Microsoft YaHei';
+                background-color: #3498db;
+                color: white;
+                border: 2px solid #2980b9;
+                border-radius: 6px;
+                padding: 8px 16px;
+                font-size: 13px;
+            }
+            QPushButton:hover {
+                background-color: #2980b9;
+            }
+            QPushButton:pressed {
+                background-color: #1f6aa5;
+            }
+            QPushButton:disabled {
+                background-color: #bdc3c7;
+                border-color: #95a5a6;
+            }
+            QLineEdit, QSpinBox, QDateEdit, QComboBox {
+                font-family: 'Microsoft YaHei';
+                border: 2px solid #34495e;
+                border-radius: 6px;
+                padding: 8px;
+                background-color: white;
+                font-size: 13px;
+            }
+            QLineEdit:focus, QSpinBox:focus, QDateEdit:focus, QComboBox:focus {
+                border-color: #3498db;
+            }
+            QGroupBox {
+                font-family: 'Microsoft YaHei';
+                font-weight: bold;
+                font-size: 14px;
+                color: #2c3e50;
+                border: 2px solid #34495e;
+                border-radius: 8px;
+                margin-top: 16px;
+                padding-top: 16px;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 12px;
+                padding: 0 8px;
+            }
+            QScrollArea {
+                border: 2px solid #34495e;
+                border-radius: 8px;
+                background-color: white;
+            }
+            QScrollBar:vertical {
+                border: none;
+                background-color: #ecf0f1;
+                width: 12px;
+                border-radius: 6px;
+            }
+            QScrollBar::handle:vertical {
+                background-color: #34495e;
+                border-radius: 6px;
+                min-height: 30px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+        """)
+
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        main_layout = QVBoxLayout(central_widget)
+        main_layout.setContentsMargins(15, 15, 15, 15)
+        main_layout.setSpacing(15)
+
+        stats_frame = self.create_statistics_panel()
+        main_layout.addWidget(stats_frame)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        
+        left_panel = self.create_left_panel()
+        splitter.addWidget(left_panel)
+        
+        right_panel = self.create_right_panel()
+        splitter.addWidget(right_panel)
+        
+        splitter.setSizes([500, 700])
+        main_layout.addWidget(splitter)
+
+    def create_statistics_panel(self):
+        frame = ShadowFrame(self)
+        layout = QHBoxLayout(frame)
+        layout.setContentsMargins(20, 15, 20, 15)
+        layout.setSpacing(40)
+
+        title_label = QLabel("📊 实时统计")
+        title_label.setFont(QFont("Microsoft YaHei", 14, QFont.Weight.Bold))
+        layout.addWidget(title_label)
+        layout.addSpacing(20)
+
+        self.today_passed_label = QLabel("今日通过: 0")
+        self.today_passed_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        self.today_passed_label.setStyleSheet("color: #27ae60;")
+        layout.addWidget(self.today_passed_label)
+
+        self.total_tasks_label = QLabel("总任务数: 0")
+        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        self.total_tasks_label.setStyleSheet("color: #3498db;")
+        layout.addWidget(self.total_tasks_label)
+
+        self.pending_label = QLabel("待审核: 0")
+        self.pending_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        self.pending_label.setStyleSheet("color: #f39c12;")
+        layout.addWidget(self.pending_label)
+
+        layout.addStretch()
+        return frame
+
+    def create_left_panel(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        input_group = QGroupBox("📝 工作录入")
+        input_layout = QGridLayout(input_group)
+        input_layout.setSpacing(10)
+
+        input_layout.addWidget(QLabel("日期:"), 0, 0)
+        self.date_edit = QDateEdit()
+        self.date_edit.setCalendarPopup(True)
+        self.date_edit.setDate(QDate.currentDate())
+        self.date_edit.setDisplayFormat("yyyy-MM-dd")
+        input_layout.addWidget(self.date_edit, 0, 1)
+
+        input_layout.addWidget(QLabel("星级 (0-5):"), 0, 2)
+        self.rating_spin = QSpinBox()
+        self.rating_spin.setRange(0, 5)
+        self.rating_spin.setValue(3)
+        input_layout.addWidget(self.rating_spin, 0, 3)
+
+        input_layout.addWidget(QLabel("任务数 (1-5):"), 1, 0)
+        self.task_count_spin = QSpinBox()
+        self.task_count_spin.setRange(1, 5)
+        self.task_count_spin.setValue(1)
+        self.task_count_spin.valueChanged.connect(self.update_task_inputs)
+        input_layout.addWidget(self.task_count_spin, 1, 1)
+
+        self.tasks_container = QWidget()
+        self.tasks_layout = QVBoxLayout(self.tasks_container)
+        self.tasks_layout.setContentsMargins(0, 0, 0, 0)
+        self.tasks_layout.setSpacing(8)
+        self.update_task_inputs()
+        input_layout.addWidget(self.tasks_container, 2, 0, 1, 4)
+
+        submit_btn = QPushButton("✅ 提交记录")
+        submit_btn.setMinimumHeight(40)
+        submit_btn.clicked.connect(self.submit_record)
+        input_layout.addWidget(submit_btn, 3, 0, 1, 4)
+
+        layout.addWidget(input_group)
+
+        pending_group = QGroupBox("⏳ 待审核列表")
+        pending_layout = QVBoxLayout(pending_group)
+        pending_layout.setSpacing(8)
+
+        action_layout = QHBoxLayout()
+        pass_all_btn = QPushButton("✅ 全部通过")
+        pass_all_btn.setStyleSheet("background-color: #27ae60; border-color: #1e8449;")
+        pass_all_btn.clicked.connect(self.pass_all_pending)
+        action_layout.addWidget(pass_all_btn)
+
+        reject_all_btn = QPushButton("❌ 全部拒绝")
+        reject_all_btn.setStyleSheet("background-color: #e74c3c; border-color: #c0392b;")
+        reject_all_btn.clicked.connect(self.reject_all_pending)
+        action_layout.addWidget(reject_all_btn)
+
+        pending_layout.addLayout(action_layout)
+
+        self.pending_scroll = QScrollArea()
+        self.pending_scroll.setWidgetResizable(True)
+        self.pending_container = QWidget()
+        self.pending_list_layout = QVBoxLayout(self.pending_container)
+        self.pending_list_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.pending_scroll.setWidget(self.pending_container)
+        pending_layout.addWidget(self.pending_scroll)
+
+        layout.addWidget(pending_group)
+        return panel
+
+    def create_right_panel(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        filter_group = QGroupBox("🔍 筛选条件")
+        filter_layout = QHBoxLayout(filter_group)
+        filter_layout.setSpacing(10)
+
+        filter_layout.addWidget(QLabel("按日期:"))
+        self.date_filter_combo = QComboBox()
+        self.date_filter_combo.setMinimumWidth(150)
+        self.date_filter_combo.addItem("全部日期")
+        self.date_filter_combo.currentIndexChanged.connect(self.refresh_history)
+        filter_layout.addWidget(self.date_filter_combo)
+
+        filter_layout.addWidget(QLabel("按状态:"))
+        self.status_filter_combo = QComboBox()
+        self.status_filter_combo.setMinimumWidth(120)
+        self.status_filter_combo.addItems(["全部状态", "待审核", "已通过", "已拒绝"])
+        self.status_filter_combo.currentIndexChanged.connect(self.refresh_history)
+        filter_layout.addWidget(self.status_filter_combo)
+
+        refresh_btn = QPushButton("🔄 刷新")
+        refresh_btn.clicked.connect(self.refresh_history)
+        filter_layout.addWidget(refresh_btn)
+
+        export_btn = QPushButton("📤 导出数据")
+        export_btn.setStyleSheet("background-color: #9b59b6; border-color: #8e44ad;")
+        export_btn.clicked.connect(self.export_data)
+        filter_layout.addWidget(export_btn)
+
+        filter_layout.addStretch()
+        layout.addWidget(filter_group)
+
+        history_group = QGroupBox("📋 历史记录")
+        history_layout = QVBoxLayout(history_group)
+
+        self.history_scroll = QScrollArea()
+        self.history_scroll.setWidgetResizable(True)
+        self.history_container = QWidget()
+        self.history_list_layout = QVBoxLayout(self.history_container)
+        self.history_list_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.history_scroll.setWidget(self.history_container)
+        history_layout.addWidget(self.history_scroll)
+
+        layout.addWidget(history_group)
+        return panel
+
+    def update_task_inputs(self):
+        for inp in self.task_inputs:
+            inp.deleteLater()
+        self.task_inputs.clear()
+
+        count = self.task_count_spin.value()
+        for i in range(count):
+            task_input = QLineEdit()
+            task_input.setPlaceholderText(f"任务 {i+1} 名称")
+            self.task_inputs.append(task_input)
+            self.tasks_layout.addWidget(task_input)
+
+    def submit_record(self):
+        date = self.date_edit.date().toString("yyyy-MM-dd")
+        rating = self.rating_spin.value()
+        task_count = self.task_count_spin.value()
+        
+        task_names = []
+        for inp in self.task_inputs:
+            name = inp.text().strip()
+            if not name:
+                QMessageBox.warning(self, "警告", "请填写所有任务名称！")
+                return
+            task_names.append(name)
+        
+        try:
+            self.db.add_work_record(date, rating, task_count, task_names)
+            QMessageBox.information(self, "成功", "工作记录已保存！")
+            for inp in self.task_inputs:
+                inp.clear()
+            self.refresh_all()
+        except Exception as e:
+            QMessageBox.critical(self, "错误", f"保存失败: {str(e)}")
+
+    def refresh_all(self):
+        self.refresh_statistics()
+        self.refresh_pending()
+        self.refresh_dates()
+        self.refresh_history()
+
+    def refresh_statistics(self):
+        today_passed, total_tasks, pending = self.db.get_statistics()
+        self.today_passed_label.setText(f"今日通过: {today_passed}")
+        self.total_tasks_label.setText(f"总任务数: {total_tasks}")
+        self.pending_label.setText(f"待审核: {pending}")
+
+    def refresh_dates(self):
+        current_text = self.date_filter_combo.currentText()
+        self.date_filter_combo.blockSignals(True)
+        self.date_filter_combo.clear()
+        self.date_filter_combo.addItem("全部日期")
+        dates = self.db.get_all_dates()
+        self.date_filter_combo.addItems(dates)
+        
+        index = self.date_filter_combo.findText(current_text)
+        if index >= 0:
+            self.date_filter_combo.setCurrentIndex(index)
+        self.date_filter_combo.blockSignals(False)
+
+    def refresh_pending(self):
+        for i in reversed(range(self.pending_list_layout.count())):
+            self.pending_list_layout.itemAt(i).widget().setParent(None)
+        
+        pending_tasks = self.db.get_pending_tasks()
+        
+        if not pending_tasks:
+            empty_label = QLabel("暂无待审核任务")
+            empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty_label.setStyleSheet("color: #7f8c8d; font-size: 14px; padding: 30px;")
+            self.pending_list_layout.addWidget(empty_label)
+            return
+        
+        for task in pending_tasks:
+            task_id, task_name, status, date, rating = task
+            card_container = QWidget()
+            card_layout = QVBoxLayout(card_container)
+            card_layout.setContentsMargins(5, 5, 5, 5)
+            
+            frame = ShadowFrame(card_container)
+            frame_layout = QVBoxLayout(frame)
+            frame_layout.setContentsMargins(10, 10, 10, 10)
+            
+            header_layout = QHBoxLayout()
+            date_label = QLabel(f"📅 {date}")
+            date_label.setFont(QFont("Microsoft YaHei", 9))
+            header_layout.addWidget(date_label)
+            header_layout.addStretch()
+            
+            status_label = QLabel("● 待审核")
+            status_label.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+            status_label.setStyleSheet("color: #f39c12;")
+            header_layout.addWidget(status_label)
+            frame_layout.addLayout(header_layout)
+            
+            task_label = QLabel(f"📝 {task_name}")
+            task_label.setFont(QFont("Microsoft YaHei", 10))
+            task_label.setWordWrap(True)
+            frame_layout.addWidget(task_label)
+            
+            stars = "⭐" * rating + "☆" * (5 - rating) if rating > 0 else "☆☆☆☆☆"
+            rating_label = QLabel(f"评级: {stars}")
+            rating_label.setFont(QFont("Microsoft YaHei", 9))
+            frame_layout.addWidget(rating_label)
+            
+            btn_layout = QHBoxLayout()
+            pass_btn = QPushButton("✅ 通过")
+            pass_btn.setStyleSheet("background-color: #27ae60; border-color: #1e8449;")
+            pass_btn.clicked.connect(lambda checked, tid=task_id: self.pass_task(tid))
+            btn_layout.addWidget(pass_btn)
+            
+            reject_btn = QPushButton("❌ 拒绝")
+            reject_btn.setStyleSheet("background-color: #e74c3c; border-color: #c0392b;")
+            reject_btn.clicked.connect(lambda checked, tid=task_id: self.reject_task(tid))
+            btn_layout.addWidget(reject_btn)
+            
+            frame_layout.addLayout(btn_layout)
+            card_layout.addWidget(frame)
+            self.pending_list_layout.addWidget(card_container)
+
+    def refresh_history(self):
+        for i in reversed(range(self.history_list_layout.count())):
+            self.history_list_layout.itemAt(i).widget().setParent(None)
+        
+        filter_date = self.date_filter_combo.currentText()
+        filter_status = self.status_filter_combo.currentText()
+        
+        if filter_date == "全部日期":
+            filter_date = None
+        if filter_status == "全部状态":
+            filter_status = None
+        
+        tasks = self.db.get_all_tasks(filter_date, filter_status)
+        
+        if not tasks:
+            empty_label = QLabel("暂无历史记录")
+            empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty_label.setStyleSheet("color: #7f8c8d; font-size: 14px; padding: 30px;")
+            self.history_list_layout.addWidget(empty_label)
+            return
+        
+        for task in tasks:
+            task_id, task_name, status, date, rating = task
+            card = CardWidget(task_id, task_name, status, date, rating)
+            self.history_list_layout.addWidget(card)
+
+    def pass_task(self, task_id):
+        self.db.update_task_status(task_id, "已通过")
+        self.refresh_all()
+
+    def reject_task(self, task_id):
+        self.db.update_task_status(task_id, "已拒绝")
+        self.refresh_all()
+
+    def pass_all_pending(self):
+        pending_tasks = self.db.get_pending_tasks()
+        if not pending_tasks:
+            QMessageBox.information(self, "提示", "没有待审核的任务")
+            return
+        
+        reply = QMessageBox.question(
+            self, "确认", f"确定要通过所有 {len(pending_tasks)} 个待审核任务吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        
+        if reply == QMessageBox.StandardButton.Yes:
+            for task in pending_tasks:
+                self.db.update_task_status(task[0], "已通过")
+            self.refresh_all()
+            QMessageBox.information(self, "成功", "所有待审核任务已通过")
+
+    def reject_all_pending(self):
+        pending_tasks = self.db.get_pending_tasks()
+        if not pending_tasks:
+            QMessageBox.information(self, "提示", "没有待审核的任务")
+            return
+        
+        reply = QMessageBox.question(
+            self, "确认", f"确定要拒绝所有 {len(pending_tasks)} 个待审核任务吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        
+        if reply == QMessageBox.StandardButton.Yes:
+            for task in pending_tasks:
+                self.db.update_task_status(task[0], "已拒绝")
+            self.refresh_all()
+            QMessageBox.information(self, "成功", "所有待审核任务已拒绝")
+
+    def export_data(self):
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "导出数据",
+            f"工作记录_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+            "CSV文件 (*.csv)"
+        )
+        
+        if file_path:
+            try:
+                self.db.export_to_csv(file_path)
+                QMessageBox.information(self, "成功", f"数据已导出到:\n{file_path}")
+            except Exception as e:
+                QMessageBox.critical(self, "错误", f"导出失败: {str(e)}")
+
+
+def main():
+    app = QApplication(sys.argv)
+    window = WorkRecorderApp()
+    window.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
