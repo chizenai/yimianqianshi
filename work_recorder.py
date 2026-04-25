@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QLineEdit, QSpinBox, QDateEdit, QComboBox,
     QListWidget, QListWidgetItem, QGroupBox, QFrame, QScrollArea,
-    QGridLayout, QMessageBox, QFileDialog, QSplitter
+    QGridLayout, QMessageBox, QFileDialog, QSplitter, QCheckBox
 )
 from PyQt6.QtCore import Qt, QDate, QTimer
 from PyQt6.QtGui import QFont
@@ -119,8 +119,10 @@ class DatabaseManager:
         total_tasks = cursor.fetchone()[0]
         cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = '待审核'")
         pending_count = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = '已拒绝'")
+        rejected_count = cursor.fetchone()[0]
         conn.close()
-        return today_passed, total_tasks, pending_count
+        return today_passed, total_tasks, pending_count, rejected_count
 
     def get_all_dates(self):
         conn = self.get_connection()
@@ -172,6 +174,38 @@ class DatabaseManager:
         
         return date_stats
 
+    def delete_tasks(self, task_ids):
+        if not task_ids:
+            return
+        
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        placeholders = ','.join(['?' for _ in task_ids])
+        
+        cursor.execute(f'''
+            SELECT DISTINCT record_id FROM tasks WHERE id IN ({placeholders})
+        ''', task_ids)
+        record_ids = [row[0] for row in cursor.fetchall()]
+        
+        cursor.execute(f'''
+            DELETE FROM tasks WHERE id IN ({placeholders})
+        ''', task_ids)
+        
+        for record_id in record_ids:
+            cursor.execute('''
+                SELECT COUNT(*) FROM tasks WHERE record_id = ?
+            ''', (record_id,))
+            task_count = cursor.fetchone()[0]
+            
+            if task_count == 0:
+                cursor.execute('''
+                    DELETE FROM work_records WHERE id = ?
+                ''', (record_id,))
+        
+        conn.commit()
+        conn.close()
+
     def export_to_csv(self, file_path):
         conn = self.get_connection()
         cursor = conn.cursor()
@@ -205,18 +239,31 @@ class ShadowFrame(QFrame):
 
 
 class CardWidget(QWidget):
-    def __init__(self, task_id, task_name, status, date, rating, parent=None):
+    def __init__(self, task_id, task_name, status, date, rating, show_checkbox=False, parent=None):
         super().__init__(parent)
         self.task_id = task_id
         self.task_name = task_name
         self.status = status
         self.date = date
         self.rating = rating
+        self.show_checkbox = show_checkbox
+        self.checkbox = None
         self.init_ui()
 
     def init_ui(self):
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(10)
+        
+        if self.show_checkbox:
+            self.checkbox = QCheckBox()
+            self.checkbox.setStyleSheet("""
+                QCheckBox::indicator {
+                    width: 20px;
+                    height: 20px;
+                }
+            """)
+            layout.addWidget(self.checkbox)
         
         frame = ShadowFrame(self)
         frame_layout = QVBoxLayout(frame)
@@ -252,6 +299,18 @@ class CardWidget(QWidget):
         frame_layout.addWidget(rating_label)
         
         layout.addWidget(frame)
+    
+    def is_checked(self):
+        if self.checkbox:
+            return self.checkbox.isChecked()
+        return False
+    
+    def set_checked(self, checked):
+        if self.checkbox:
+            self.checkbox.setChecked(checked)
+    
+    def get_task_id(self):
+        return self.task_id
 
 
 class WorkRecorderApp(QMainWindow):
@@ -373,28 +432,33 @@ class WorkRecorderApp(QMainWindow):
             }
         """)
         layout = QHBoxLayout(frame)
-        layout.setContentsMargins(10, 5, 10, 5)
-        layout.setSpacing(20)
+        layout.setContentsMargins(20, 10, 20, 10)
+        layout.setSpacing(40)
 
-        title_label = QLabel("统计:")
-        title_label.setFont(QFont("Microsoft YaHei", 9))
-        title_label.setStyleSheet("color: #6c757d;")
+        title_label = QLabel("📊 数据总览:")
+        title_label.setFont(QFont("Microsoft YaHei", 10, QFont.Weight.Bold))
+        title_label.setStyleSheet("color: #2c3e50;")
         layout.addWidget(title_label)
 
-        self.today_passed_label = QLabel("今日通过: 0")
-        self.today_passed_label.setFont(QFont("Microsoft YaHei", 9))
-        self.today_passed_label.setStyleSheet("color: #27ae60;")
+        self.today_passed_label = QLabel("✅ 今日通过: 0")
+        self.today_passed_label.setFont(QFont("Microsoft YaHei", 10))
+        self.today_passed_label.setStyleSheet("color: #27ae60; font-weight: bold;")
         layout.addWidget(self.today_passed_label)
 
-        self.total_tasks_label = QLabel("总任务: 0")
-        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 9))
-        self.total_tasks_label.setStyleSheet("color: #3498db;")
+        self.total_tasks_label = QLabel("📋 总任务数: 0")
+        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 10))
+        self.total_tasks_label.setStyleSheet("color: #3498db; font-weight: bold;")
         layout.addWidget(self.total_tasks_label)
 
-        self.pending_label = QLabel("待审核: 0")
-        self.pending_label.setFont(QFont("Microsoft YaHei", 9))
-        self.pending_label.setStyleSheet("color: #f39c12;")
+        self.pending_label = QLabel("⏳ 待审核: 0")
+        self.pending_label.setFont(QFont("Microsoft YaHei", 10))
+        self.pending_label.setStyleSheet("color: #f39c12; font-weight: bold;")
         layout.addWidget(self.pending_label)
+
+        self.rejected_label = QLabel("❌ 已拒绝: 0")
+        self.rejected_label.setFont(QFont("Microsoft YaHei", 10))
+        self.rejected_label.setStyleSheet("color: #e74c3c; font-weight: bold;")
+        layout.addWidget(self.rejected_label)
 
         layout.addStretch()
         return frame
@@ -523,6 +587,21 @@ class WorkRecorderApp(QMainWindow):
 
         history_group = QGroupBox("📋 历史记录")
         history_layout = QVBoxLayout(history_group)
+        
+        action_layout = QHBoxLayout()
+        
+        self.select_all_checkbox = QCheckBox("全选")
+        self.select_all_checkbox.setFont(QFont("Microsoft YaHei", 9))
+        self.select_all_checkbox.stateChanged.connect(self.toggle_select_all)
+        action_layout.addWidget(self.select_all_checkbox)
+        
+        delete_selected_btn = QPushButton("🗑️ 删除选中")
+        delete_selected_btn.setStyleSheet("background-color: #e74c3c; border-color: #c0392b;")
+        delete_selected_btn.clicked.connect(self.delete_selected_tasks)
+        action_layout.addWidget(delete_selected_btn)
+        
+        action_layout.addStretch()
+        history_layout.addLayout(action_layout)
 
         self.history_scroll = QScrollArea()
         self.history_scroll.setWidgetResizable(True)
@@ -685,10 +764,11 @@ class WorkRecorderApp(QMainWindow):
             self.stats_layout.addWidget(row_widget)
 
     def refresh_statistics(self):
-        today_passed, total_tasks, pending = self.db.get_statistics()
-        self.today_passed_label.setText(f"今日通过: {today_passed}")
-        self.total_tasks_label.setText(f"总任务数: {total_tasks}")
-        self.pending_label.setText(f"待审核: {pending}")
+        today_passed, total_tasks, pending, rejected = self.db.get_statistics()
+        self.today_passed_label.setText(f"✅ 今日通过: {today_passed}")
+        self.total_tasks_label.setText(f"📋 总任务数: {total_tasks}")
+        self.pending_label.setText(f"⏳ 待审核: {pending}")
+        self.rejected_label.setText(f"❌ 已拒绝: {rejected}")
 
     def refresh_dates(self):
         current_text = self.date_filter_combo.currentText()
@@ -786,7 +866,7 @@ class WorkRecorderApp(QMainWindow):
         
         for task in tasks:
             task_id, task_name, status, date, rating = task
-            card = CardWidget(task_id, task_name, status, date, rating)
+            card = CardWidget(task_id, task_name, status, date, rating, show_checkbox=True)
             self.history_list_layout.addWidget(card)
 
     def pass_task(self, task_id):
@@ -830,6 +910,37 @@ class WorkRecorderApp(QMainWindow):
                 self.db.update_task_status(task[0], "已拒绝")
             self.refresh_all()
             QMessageBox.information(self, "成功", "所有待审核任务已拒绝")
+
+    def toggle_select_all(self, state):
+        checked = state == Qt.CheckState.Checked
+        for i in range(self.history_list_layout.count()):
+            widget = self.history_list_layout.itemAt(i).widget()
+            if widget and hasattr(widget, 'set_checked'):
+                widget.set_checked(checked)
+
+    def delete_selected_tasks(self):
+        selected_task_ids = []
+        for i in range(self.history_list_layout.count()):
+            widget = self.history_list_layout.itemAt(i).widget()
+            if widget and hasattr(widget, 'is_checked') and widget.is_checked():
+                selected_task_ids.append(widget.get_task_id())
+        
+        if not selected_task_ids:
+            QMessageBox.information(self, "提示", "请先选择要删除的任务")
+            return
+        
+        reply = QMessageBox.question(
+            self, "确认", f"确定要删除选中的 {len(selected_task_ids)} 个任务吗？\n此操作不可恢复！",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        
+        if reply == QMessageBox.StandardButton.Yes:
+            try:
+                self.db.delete_tasks(selected_task_ids)
+                QMessageBox.information(self, "成功", f"已删除 {len(selected_task_ids)} 个任务")
+                self.refresh_all()
+            except Exception as e:
+                QMessageBox.critical(self, "错误", f"删除失败: {str(e)}")
 
     def export_data(self):
         file_path, _ = QFileDialog.getSaveFileName(
