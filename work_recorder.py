@@ -15,10 +15,21 @@ from PyQt6.QtGui import QFont
 class DatabaseManager:
     def __init__(self, db_name="work_records.db"):
         self.db_name = db_name
+        self._conn = None
         self.init_database()
 
     def get_connection(self):
-        return sqlite3.connect(self.db_name)
+        if self._conn is None:
+            self._conn = sqlite3.connect(self.db_name, timeout=30.0, check_same_thread=False)
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA busy_timeout=30000")
+        return self._conn
+
+    def close(self):
+        if self._conn:
+            self._conn.close()
+            self._conn = None
 
     def init_database(self):
         conn = self.get_connection()
@@ -43,7 +54,6 @@ class DatabaseManager:
             )
         ''')
         conn.commit()
-        conn.close()
 
     def add_work_record(self, date, rating, task_count, tasks_data):
         conn = self.get_connection()
@@ -59,7 +69,6 @@ class DatabaseManager:
                 (record_id, task_name if task_name else None, task_status)
             )
         conn.commit()
-        conn.close()
         return record_id
 
     def get_pending_tasks(self):
@@ -73,7 +82,6 @@ class DatabaseManager:
             ORDER BY wr.date DESC, t.id ASC
         ''')
         results = cursor.fetchall()
-        conn.close()
         return results
 
     def get_all_tasks(self, filter_date=None, filter_status=None):
@@ -95,7 +103,6 @@ class DatabaseManager:
         query += " ORDER BY wr.date DESC, t.id ASC"
         cursor.execute(query, params)
         results = cursor.fetchall()
-        conn.close()
         return results
 
     def update_task_status(self, task_id, status):
@@ -103,36 +110,62 @@ class DatabaseManager:
         cursor = conn.cursor()
         cursor.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
         conn.commit()
-        conn.close()
 
-    def get_statistics(self):
-        today = datetime.now().strftime("%Y-%m-%d")
+    def get_statistics(self, filter_date=None):
+        if filter_date is None:
+            filter_date = datetime.now().strftime("%Y-%m-%d")
         conn = self.get_connection()
         cursor = conn.cursor()
-        cursor.execute('''
-            SELECT COUNT(*) FROM tasks t
-            JOIN work_records wr ON t.record_id = wr.id
-            WHERE wr.date = ? AND t.status = '已通过'
-        ''', (today,))
-        today_passed = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM tasks")
-        total_tasks = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = '待审核'")
-        pending_count = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = '已拒绝'")
-        rejected_count = cursor.fetchone()[0]
-        conn.close()
-        return today_passed, total_tasks, pending_count, rejected_count
+        
+        if filter_date == "全部":
+            cursor.execute('''
+                SELECT COUNT(*) FROM tasks t
+                JOIN work_records wr ON t.record_id = wr.id
+                WHERE t.status = '已通过'
+            ''')
+            passed_count = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM tasks")
+            total_tasks = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = '待审核'")
+            pending_count = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = '已拒绝'")
+            rejected_count = cursor.fetchone()[0]
+        else:
+            cursor.execute('''
+                SELECT COUNT(*) FROM tasks t
+                JOIN work_records wr ON t.record_id = wr.id
+                WHERE wr.date = ? AND t.status = '已通过'
+            ''', (filter_date,))
+            passed_count = cursor.fetchone()[0]
+            cursor.execute('''
+                SELECT COUNT(*) FROM tasks t
+                JOIN work_records wr ON t.record_id = wr.id
+                WHERE wr.date = ?
+            ''', (filter_date,))
+            total_tasks = cursor.fetchone()[0]
+            cursor.execute('''
+                SELECT COUNT(*) FROM tasks t
+                JOIN work_records wr ON t.record_id = wr.id
+                WHERE wr.date = ? AND t.status = '待审核'
+            ''', (filter_date,))
+            pending_count = cursor.fetchone()[0]
+            cursor.execute('''
+                SELECT COUNT(*) FROM tasks t
+                JOIN work_records wr ON t.record_id = wr.id
+                WHERE wr.date = ? AND t.status = '已拒绝'
+            ''', (filter_date,))
+            rejected_count = cursor.fetchone()[0]
+        
+        return passed_count, total_tasks, pending_count, rejected_count
 
     def get_all_dates(self):
         conn = self.get_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT DISTINCT date FROM work_records ORDER BY date DESC")
         dates = [row[0] for row in cursor.fetchall()]
-        conn.close()
         return dates
 
-    def get_task_count_statistics(self):
+    def get_task_count_statistics(self, filter_date=None):
         conn = self.get_connection()
         cursor = conn.cursor()
         
@@ -146,13 +179,21 @@ class DatabaseManager:
                 SUM(CASE WHEN t.status = '待审核' THEN 1 ELSE 0 END) as pending_count
             FROM work_records wr
             LEFT JOIN tasks t ON wr.id = t.record_id
+            WHERE 1=1
+        '''
+        params = []
+        
+        if filter_date and filter_date != "全部日期":
+            query += " AND wr.date = ?"
+            params.append(filter_date)
+        
+        query += '''
             GROUP BY wr.date, wr.task_count
             ORDER BY wr.date DESC, wr.task_count ASC
         '''
         
-        cursor.execute(query)
+        cursor.execute(query, params)
         results = cursor.fetchall()
-        conn.close()
         
         date_stats = {}
         for row in results:
@@ -204,19 +245,29 @@ class DatabaseManager:
                 ''', (record_id,))
         
         conn.commit()
-        conn.close()
 
-    def export_to_csv(self, file_path):
+    def export_to_csv(self, file_path, filter_date=None, filter_status=None):
         conn = self.get_connection()
         cursor = conn.cursor()
-        cursor.execute('''
+        
+        query = '''
             SELECT wr.id, wr.date, wr.rating, t.id, t.task_name, t.status
             FROM tasks t
             JOIN work_records wr ON t.record_id = wr.id
-            ORDER BY wr.date DESC, t.id ASC
-        ''')
+            WHERE 1=1
+        '''
+        params = []
+        
+        if filter_date and filter_date != "全部日期":
+            query += " AND wr.date = ?"
+            params.append(filter_date)
+        if filter_status and filter_status != "全部状态":
+            query += " AND t.status = ?"
+            params.append(filter_status)
+        
+        query += " ORDER BY wr.date DESC, t.id ASC"
+        cursor.execute(query, params)
         data = cursor.fetchall()
-        conn.close()
         
         with open(file_path, 'w', newline='', encoding='utf-8-sig') as f:
             writer = csv.writer(f)
@@ -425,10 +476,21 @@ class WorkRecorderApp(QMainWindow):
         layout.setContentsMargins(10, 15, 10, 10)
         layout.setSpacing(8)
 
+        filter_layout = QHBoxLayout()
+        filter_layout.setSpacing(10)
+        filter_layout.addWidget(QLabel("筛选日期:"))
+        self.stats_date_filter = QComboBox()
+        self.stats_date_filter.setMinimumWidth(150)
+        self.stats_date_filter.addItem("全部日期")
+        self.stats_date_filter.currentIndexChanged.connect(self.refresh_statistics_with_filter)
+        filter_layout.addWidget(self.stats_date_filter)
+        filter_layout.addStretch()
+        layout.addLayout(filter_layout)
+
         row1_layout = QHBoxLayout()
         row1_layout.setSpacing(15)
         
-        self.today_passed_label = QLabel("✅ 今日通过: 0")
+        self.today_passed_label = QLabel("✅ 通过: 0")
         self.today_passed_label.setFont(QFont("Microsoft YaHei", 9))
         self.today_passed_label.setStyleSheet("color: #27ae60; font-weight: bold;")
         row1_layout.addWidget(self.today_passed_label)
@@ -672,7 +734,9 @@ class WorkRecorderApp(QMainWindow):
         for i in reversed(range(self.stats_layout.count())):
             self.stats_layout.itemAt(i).widget().setParent(None)
         
-        date_stats = self.db.get_task_count_statistics()
+        filter_date = self.stats_date_filter.currentText() if hasattr(self, 'stats_date_filter') else None
+        
+        date_stats = self.db.get_task_count_statistics(filter_date)
         
         if not date_stats:
             empty_label = QLabel("暂无统计数据")
@@ -763,14 +827,28 @@ class WorkRecorderApp(QMainWindow):
             self.stats_layout.addWidget(row_widget)
 
     def refresh_statistics(self):
-        today_passed, total_tasks, pending, rejected = self.db.get_statistics()
-        self.today_passed_label.setText(f"✅ 今日通过: {today_passed}")
+        filter_date = self.stats_date_filter.currentText() if hasattr(self, 'stats_date_filter') else None
+        if filter_date == "全部日期":
+            filter_date = "全部"
+        passed, total_tasks, pending, rejected = self.db.get_statistics(filter_date)
+        
+        if filter_date == "全部" or filter_date is None:
+            self.today_passed_label.setText(f"✅ 通过: {passed}")
+        else:
+            self.today_passed_label.setText(f"✅ {filter_date} 通过: {passed}")
+        
         self.total_tasks_label.setText(f"📋 总任务数: {total_tasks}")
         self.pending_label.setText(f"⏳ 待审核: {pending}")
         self.rejected_label.setText(f"❌ 已拒绝: {rejected}")
+    
+    def refresh_statistics_with_filter(self):
+        self.refresh_statistics()
+        self.refresh_stats_overview()
 
     def refresh_dates(self):
         current_text = self.date_filter_combo.currentText()
+        current_stats_text = self.stats_date_filter.currentText()
+        
         self.date_filter_combo.blockSignals(True)
         self.date_filter_combo.clear()
         self.date_filter_combo.addItem("全部日期")
@@ -781,6 +859,16 @@ class WorkRecorderApp(QMainWindow):
         if index >= 0:
             self.date_filter_combo.setCurrentIndex(index)
         self.date_filter_combo.blockSignals(False)
+        
+        self.stats_date_filter.blockSignals(True)
+        self.stats_date_filter.clear()
+        self.stats_date_filter.addItem("全部日期")
+        self.stats_date_filter.addItems(dates)
+        
+        stats_index = self.stats_date_filter.findText(current_stats_text)
+        if stats_index >= 0:
+            self.stats_date_filter.setCurrentIndex(stats_index)
+        self.stats_date_filter.blockSignals(False)
 
     def refresh_pending(self):
         for i in reversed(range(self.pending_list_layout.count())):
@@ -855,6 +943,44 @@ class WorkRecorderApp(QMainWindow):
             filter_status = None
         
         tasks = self.db.get_all_tasks(filter_date, filter_status)
+        
+        stats_frame = ShadowFrame()
+        stats_layout = QHBoxLayout(stats_frame)
+        stats_layout.setContentsMargins(15, 10, 15, 10)
+        stats_layout.setSpacing(20)
+        
+        if filter_date:
+            date_label = QLabel(f"📅 日期: {filter_date}")
+            date_label.setFont(QFont("Microsoft YaHei", 10, QFont.Weight.Bold))
+            stats_layout.addWidget(date_label)
+        
+        passed_count = sum(1 for t in tasks if t[2] == '已通过')
+        rejected_count = sum(1 for t in tasks if t[2] == '已拒绝')
+        pending_count = sum(1 for t in tasks if t[2] == '待审核')
+        total_count = len(tasks)
+        
+        passed_label = QLabel(f"✅ 通过: {passed_count}")
+        passed_label.setFont(QFont("Microsoft YaHei", 10))
+        passed_label.setStyleSheet("color: #27ae60; font-weight: bold;")
+        stats_layout.addWidget(passed_label)
+        
+        rejected_label = QLabel(f"❌ 拒绝: {rejected_count}")
+        rejected_label.setFont(QFont("Microsoft YaHei", 10))
+        rejected_label.setStyleSheet("color: #e74c3c; font-weight: bold;")
+        stats_layout.addWidget(rejected_label)
+        
+        pending_label = QLabel(f"⏳ 待审核: {pending_count}")
+        pending_label.setFont(QFont("Microsoft YaHei", 10))
+        pending_label.setStyleSheet("color: #f39c12; font-weight: bold;")
+        stats_layout.addWidget(pending_label)
+        
+        total_label = QLabel(f"📋 总计: {total_count}")
+        total_label.setFont(QFont("Microsoft YaHei", 10))
+        total_label.setStyleSheet("color: #3498db; font-weight: bold;")
+        stats_layout.addWidget(total_label)
+        
+        stats_layout.addStretch()
+        self.history_list_layout.addWidget(stats_frame)
         
         if not tasks:
             empty_label = QLabel("暂无历史记录")
@@ -942,6 +1068,9 @@ class WorkRecorderApp(QMainWindow):
                 QMessageBox.critical(self, "错误", f"删除失败: {str(e)}")
 
     def export_data(self):
+        filter_date = self.date_filter_combo.currentText()
+        filter_status = self.status_filter_combo.currentText()
+        
         file_path, _ = QFileDialog.getSaveFileName(
             self, "导出数据",
             f"工作记录_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
@@ -950,7 +1079,7 @@ class WorkRecorderApp(QMainWindow):
         
         if file_path:
             try:
-                self.db.export_to_csv(file_path)
+                self.db.export_to_csv(file_path, filter_date, filter_status)
                 QMessageBox.information(self, "成功", f"数据已导出到:\n{file_path}")
             except Exception as e:
                 QMessageBox.critical(self, "错误", f"导出失败: {str(e)}")
