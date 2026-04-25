@@ -190,6 +190,7 @@ class DatabaseManager:
         query = '''
             SELECT 
                 date,
+                task_count,
                 COUNT(DISTINCT id) as work_count,
                 SUM(CASE WHEN status = '已通过' THEN 1 ELSE 0 END) as passed_count,
                 SUM(CASE WHEN status = '已拒绝' THEN 1 ELSE 0 END) as rejected_count,
@@ -204,8 +205,8 @@ class DatabaseManager:
             params.append(filter_date)
         
         query += '''
-            GROUP BY date
-            ORDER BY date DESC
+            GROUP BY date, task_count
+            ORDER BY date DESC, task_count ASC
         '''
         
         cursor.execute(query, params)
@@ -213,10 +214,10 @@ class DatabaseManager:
         
         date_stats = {}
         for row in results:
-            date, work_count, passed, rejected, pending = row
+            date, task_count, work_count, passed, rejected, pending = row
             if date not in date_stats:
                 date_stats[date] = {}
-            date_stats[date][1] = {
+            date_stats[date][task_count] = {
                 'work_count': work_count,
                 'passed': passed,
                 'rejected': rejected,
@@ -424,35 +425,8 @@ class WorkRecorderApp(QMainWindow):
             QLineEdit:focus, QSpinBox:focus, QDateEdit:focus, QComboBox:focus {
                 border-color: #3498db;
             }
-            QDateEdit {
-                min-width: 200px;
-            }
             QCalendarWidget QToolButton {
-                color: #333333;
-                background-color: #ecf0f1;
-                border: none;
-                border-radius: 4px;
-                padding: 5px;
-                min-width: 60px;
-                font-size: 13px;
-            }
-            QCalendarWidget QToolButton:hover {
-                background-color: #3498db;
-                color: white;
-            }
-            QCalendarWidget QMenu {
-                background-color: white;
-                border: 1px solid #34495e;
-            }
-            QCalendarWidget QMenu::item {
-                padding: 5px 20px;
-            }
-            QCalendarWidget QMenu::item:selected {
-                background-color: #3498db;
-                color: white;
-            }
-            #qt_calendar_prevmonth, #qt_calendar_nextmonth {
-                min-width: 30px;
+                min-width: 80px;
             }
             QGroupBox {
                 font-family: 'Microsoft YaHei';
@@ -777,17 +751,18 @@ class WorkRecorderApp(QMainWindow):
         date_header.setMinimumWidth(100)
         header_layout.addWidget(date_header)
         
-        work_count_header = QLabel("工作数量")
-        work_count_header.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
-        work_count_header.setMinimumWidth(80)
-        work_count_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header_layout.addWidget(work_count_header)
+        for tc in range(1, 6):
+            tc_label = QLabel(f"{tc}个小任务")
+            tc_label.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+            tc_label.setMinimumWidth(80)
+            tc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            header_layout.addWidget(tc_label)
         
-        status_header = QLabel("状态统计")
-        status_header.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
-        status_header.setMinimumWidth(200)
-        status_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header_layout.addWidget(status_header)
+        total_header = QLabel("小计")
+        total_header.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+        total_header.setMinimumWidth(60)
+        total_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header_layout.addWidget(total_header)
         
         header_layout.addStretch()
         self.stats_layout.addWidget(header_widget)
@@ -805,39 +780,37 @@ class WorkRecorderApp(QMainWindow):
             date_label.setMinimumWidth(100)
             row_layout.addWidget(date_label)
             
-            if 1 in stats:
-                tc_stats = stats[1]
-                work_count = tc_stats['work_count']
-                total_passed = tc_stats['passed']
-                total_rejected = tc_stats['rejected']
-                total_pending = tc_stats['pending']
-                
-                work_count_label = QLabel(f"{work_count}")
-                work_count_label.setFont(QFont("Microsoft YaHei", 9))
-                work_count_label.setMinimumWidth(80)
-                work_count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                
-                if work_count > 0:
-                    work_count_label.setStyleSheet("color: #3498db; font-weight: bold;")
-                
-                row_layout.addWidget(work_count_label)
-                
-                status_text = f"✅{total_passed} ❌{total_rejected} ⏳{total_pending}"
-                status_label = QLabel(status_text)
-                status_label.setFont(QFont("Microsoft YaHei", 9))
-                status_label.setMinimumWidth(200)
-                status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                
-                status_color = "#333333"
-                if total_passed > total_rejected and total_passed > total_pending:
-                    status_color = "#27ae60"
-                elif total_rejected > total_passed and total_rejected > total_pending:
-                    status_color = "#e74c3c"
-                elif total_pending > total_passed and total_pending > total_rejected:
-                    status_color = "#f39c12"
-                
-                status_label.setStyleSheet(f"color: {status_color};")
-                row_layout.addWidget(status_label)
+            total_work_count = 0
+            
+            for tc in range(1, 6):
+                if tc in stats:
+                    tc_stats = stats[tc]
+                    work_count = tc_stats['work_count']
+                    total_work_count += work_count
+                    
+                    tc_label = QLabel(f"{work_count}")
+                    tc_label.setFont(QFont("Microsoft YaHei", 9))
+                    tc_label.setMinimumWidth(80)
+                    tc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    
+                    if work_count > 0:
+                        tc_label.setStyleSheet("color: #3498db; font-weight: bold;")
+                    
+                    row_layout.addWidget(tc_label)
+                else:
+                    empty_label = QLabel("0")
+                    empty_label.setFont(QFont("Microsoft YaHei", 9))
+                    empty_label.setMinimumWidth(80)
+                    empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    empty_label.setStyleSheet("color: #95a5a6;")
+                    row_layout.addWidget(empty_label)
+            
+            total_label = QLabel(f"{total_work_count}")
+            total_label.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+            total_label.setMinimumWidth(60)
+            total_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            total_label.setStyleSheet("color: #2c3e50;")
+            row_layout.addWidget(total_label)
             
             row_layout.addStretch()
             self.stats_layout.addWidget(row_widget)
