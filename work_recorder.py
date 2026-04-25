@@ -304,8 +304,8 @@ class WorkRecorderApp(QMainWindow):
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         main_layout = QVBoxLayout(central_widget)
-        main_layout.setContentsMargins(15, 15, 15, 15)
-        main_layout.setSpacing(15)
+        main_layout.setContentsMargins(15, 10, 15, 15)
+        main_layout.setSpacing(10)
 
         stats_frame = self.create_statistics_panel()
         main_layout.addWidget(stats_frame)
@@ -322,28 +322,35 @@ class WorkRecorderApp(QMainWindow):
         main_layout.addWidget(splitter)
 
     def create_statistics_panel(self):
-        frame = ShadowFrame(self)
+        frame = QFrame(self)
+        frame.setStyleSheet("""
+            QFrame {
+                background-color: #f8f9fa;
+                border: 1px solid #dee2e6;
+                border-radius: 4px;
+            }
+        """)
         layout = QHBoxLayout(frame)
-        layout.setContentsMargins(20, 15, 20, 15)
-        layout.setSpacing(40)
+        layout.setContentsMargins(15, 8, 15, 8)
+        layout.setSpacing(30)
 
-        title_label = QLabel("📊 实时统计")
-        title_label.setFont(QFont("Microsoft YaHei", 14, QFont.Weight.Bold))
+        title_label = QLabel("统计:")
+        title_label.setFont(QFont("Microsoft YaHei", 10))
+        title_label.setStyleSheet("color: #6c757d;")
         layout.addWidget(title_label)
-        layout.addSpacing(20)
 
         self.today_passed_label = QLabel("今日通过: 0")
-        self.today_passed_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        self.today_passed_label.setFont(QFont("Microsoft YaHei", 10))
         self.today_passed_label.setStyleSheet("color: #27ae60;")
         layout.addWidget(self.today_passed_label)
 
-        self.total_tasks_label = QLabel("总任务数: 0")
-        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        self.total_tasks_label = QLabel("总任务: 0")
+        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 10))
         self.total_tasks_label.setStyleSheet("color: #3498db;")
         layout.addWidget(self.total_tasks_label)
 
         self.pending_label = QLabel("待审核: 0")
-        self.pending_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        self.pending_label.setFont(QFont("Microsoft YaHei", 10))
         self.pending_label.setStyleSheet("color: #f39c12;")
         layout.addWidget(self.pending_label)
 
