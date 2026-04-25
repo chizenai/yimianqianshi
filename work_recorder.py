@@ -408,9 +408,6 @@ class WorkRecorderApp(QMainWindow):
         main_layout.setContentsMargins(15, 10, 15, 15)
         main_layout.setSpacing(10)
 
-        stats_frame = self.create_statistics_panel()
-        main_layout.addWidget(stats_frame)
-
         splitter = QSplitter(Qt.Orientation.Horizontal)
         
         left_panel = self.create_left_panel()
@@ -419,55 +416,57 @@ class WorkRecorderApp(QMainWindow):
         right_panel = self.create_right_panel()
         splitter.addWidget(right_panel)
         
-        splitter.setSizes([650, 550])
+        splitter.setSizes([600, 600])
         main_layout.addWidget(splitter)
 
     def create_statistics_panel(self):
-        frame = QFrame(self)
-        frame.setStyleSheet("""
-            QFrame {
-                background-color: #f8f9fa;
-                border: 1px solid #dee2e6;
-                border-radius: 4px;
-            }
-        """)
-        layout = QHBoxLayout(frame)
-        layout.setContentsMargins(20, 10, 20, 10)
-        layout.setSpacing(40)
+        group = QGroupBox("📊 数据总览")
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(10, 15, 10, 10)
+        layout.setSpacing(8)
 
-        title_label = QLabel("📊 数据总览:")
-        title_label.setFont(QFont("Microsoft YaHei", 10, QFont.Weight.Bold))
-        title_label.setStyleSheet("color: #2c3e50;")
-        layout.addWidget(title_label)
-
+        row1_layout = QHBoxLayout()
+        row1_layout.setSpacing(15)
+        
         self.today_passed_label = QLabel("✅ 今日通过: 0")
-        self.today_passed_label.setFont(QFont("Microsoft YaHei", 10))
+        self.today_passed_label.setFont(QFont("Microsoft YaHei", 9))
         self.today_passed_label.setStyleSheet("color: #27ae60; font-weight: bold;")
-        layout.addWidget(self.today_passed_label)
+        row1_layout.addWidget(self.today_passed_label)
 
         self.total_tasks_label = QLabel("📋 总任务数: 0")
-        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 10))
+        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 9))
         self.total_tasks_label.setStyleSheet("color: #3498db; font-weight: bold;")
-        layout.addWidget(self.total_tasks_label)
+        row1_layout.addWidget(self.total_tasks_label)
+        
+        row1_layout.addStretch()
+        layout.addLayout(row1_layout)
 
+        row2_layout = QHBoxLayout()
+        row2_layout.setSpacing(15)
+        
         self.pending_label = QLabel("⏳ 待审核: 0")
-        self.pending_label.setFont(QFont("Microsoft YaHei", 10))
+        self.pending_label.setFont(QFont("Microsoft YaHei", 9))
         self.pending_label.setStyleSheet("color: #f39c12; font-weight: bold;")
-        layout.addWidget(self.pending_label)
+        row2_layout.addWidget(self.pending_label)
 
         self.rejected_label = QLabel("❌ 已拒绝: 0")
-        self.rejected_label.setFont(QFont("Microsoft YaHei", 10))
+        self.rejected_label.setFont(QFont("Microsoft YaHei", 9))
         self.rejected_label.setStyleSheet("color: #e74c3c; font-weight: bold;")
-        layout.addWidget(self.rejected_label)
+        row2_layout.addWidget(self.rejected_label)
+        
+        row2_layout.addStretch()
+        layout.addLayout(row2_layout)
 
-        layout.addStretch()
-        return frame
+        return group
 
     def create_left_panel(self):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
+
+        stats_group = self.create_statistics_panel()
+        layout.addWidget(stats_group)
 
         input_group = QGroupBox("📝 工作录入")
         input_layout = QGridLayout(input_group)
@@ -532,7 +531,7 @@ class WorkRecorderApp(QMainWindow):
         self.pending_scroll.setWidget(self.pending_container)
         pending_layout.addWidget(self.pending_scroll)
 
-        layout.addWidget(pending_group)
+        layout.addWidget(pending_group, stretch=1)
         return panel
 
     def create_right_panel(self):
