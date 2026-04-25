@@ -34,87 +34,82 @@ class DatabaseManager:
     def init_database(self):
         conn = self.get_connection()
         cursor = conn.cursor()
+        
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS work_records (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 date TEXT NOT NULL,
                 rating INTEGER NOT NULL DEFAULT 0,
                 task_count INTEGER NOT NULL DEFAULT 1,
+                work_name TEXT,
+                status TEXT NOT NULL DEFAULT '待审核',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         ''')
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS tasks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                record_id INTEGER NOT NULL,
-                task_name TEXT,
-                status TEXT NOT NULL DEFAULT '待审核',
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (record_id) REFERENCES work_records (id)
-            )
-        ''')
+        
+        try:
+            cursor.execute("ALTER TABLE work_records ADD COLUMN work_name TEXT")
+        except sqlite3.OperationalError:
+            pass
+        
+        try:
+            cursor.execute("ALTER TABLE work_records ADD COLUMN status TEXT NOT NULL DEFAULT '待审核'")
+        except sqlite3.OperationalError:
+            pass
+        
         conn.commit()
 
-    def add_work_record(self, date, rating, task_count, tasks_data):
+    def add_work_record(self, date, rating, task_count, work_name):
         conn = self.get_connection()
         cursor = conn.cursor()
         try:
             cursor.execute(
-                "INSERT INTO work_records (date, rating, task_count) VALUES (?, ?, ?)",
-                (date, rating, task_count)
+                "INSERT INTO work_records (date, rating, task_count, work_name, status) VALUES (?, ?, ?, ?, '待审核')",
+                (date, rating, task_count, work_name if work_name else None)
             )
-            record_id = cursor.lastrowid
-            for task_name, task_status in tasks_data:
-                final_task_name = task_name if task_name else ""
-                cursor.execute(
-                    "INSERT INTO tasks (record_id, task_name, status) VALUES (?, ?, ?)",
-                    (record_id, final_task_name, task_status)
-                )
             conn.commit()
-            return record_id
+            return cursor.lastrowid
         except Exception as e:
             conn.rollback()
             raise
 
-    def get_pending_tasks(self):
+    def get_pending_works(self):
         conn = self.get_connection()
         cursor = conn.cursor()
         cursor.execute('''
-            SELECT t.id, t.task_name, t.status, wr.date, wr.rating
-            FROM tasks t
-            JOIN work_records wr ON t.record_id = wr.id
-            WHERE t.status = '待审核'
-            ORDER BY wr.date DESC, t.id ASC
+            SELECT id, work_name, status, date, rating, task_count
+            FROM work_records
+            WHERE status = '待审核'
+            ORDER BY date DESC, id ASC
         ''')
         results = cursor.fetchall()
         return results
 
-    def get_all_tasks(self, filter_date=None, filter_status=None):
+    def get_all_works(self, filter_date=None, filter_status=None):
         conn = self.get_connection()
         cursor = conn.cursor()
         query = '''
-            SELECT t.id, t.task_name, t.status, wr.date, wr.rating
-            FROM tasks t
-            JOIN work_records wr ON t.record_id = wr.id
+            SELECT id, work_name, status, date, rating, task_count
+            FROM work_records
             WHERE 1=1
         '''
         params = []
-        if filter_date:
-            query += " AND wr.date = ?"
+        if filter_date and filter_date != "全部日期":
+            query += " AND date = ?"
             params.append(filter_date)
-        if filter_status:
-            query += " AND t.status = ?"
+        if filter_status and filter_status != "全部状态":
+            query += " AND status = ?"
             params.append(filter_status)
-        query += " ORDER BY wr.date DESC, t.id ASC"
+        query += " ORDER BY date DESC, id ASC"
         cursor.execute(query, params)
         results = cursor.fetchall()
         return results
 
-    def update_task_status(self, task_id, status):
+    def update_work_status(self, work_id, status):
         conn = self.get_connection()
         cursor = conn.cursor()
         try:
-            cursor.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
+            cursor.execute("UPDATE work_records SET status = ? WHERE id = ?", (status, work_id))
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -127,45 +122,25 @@ class DatabaseManager:
         cursor = conn.cursor()
         
         if filter_date == "全部":
-            cursor.execute('''
-                SELECT COUNT(*) FROM tasks t
-                JOIN work_records wr ON t.record_id = wr.id
-                WHERE t.status = '已通过'
-            ''')
+            cursor.execute("SELECT COUNT(*) FROM work_records WHERE status = '已通过'")
             passed_count = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM tasks")
-            total_tasks = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = '待审核'")
+            cursor.execute("SELECT COUNT(*) FROM work_records")
+            total_works = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM work_records WHERE status = '待审核'")
             pending_count = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = '已拒绝'")
+            cursor.execute("SELECT COUNT(*) FROM work_records WHERE status = '已拒绝'")
             rejected_count = cursor.fetchone()[0]
         else:
-            cursor.execute('''
-                SELECT COUNT(*) FROM tasks t
-                JOIN work_records wr ON t.record_id = wr.id
-                WHERE wr.date = ? AND t.status = '已通过'
-            ''', (filter_date,))
+            cursor.execute("SELECT COUNT(*) FROM work_records WHERE date = ? AND status = '已通过'", (filter_date,))
             passed_count = cursor.fetchone()[0]
-            cursor.execute('''
-                SELECT COUNT(*) FROM tasks t
-                JOIN work_records wr ON t.record_id = wr.id
-                WHERE wr.date = ?
-            ''', (filter_date,))
-            total_tasks = cursor.fetchone()[0]
-            cursor.execute('''
-                SELECT COUNT(*) FROM tasks t
-                JOIN work_records wr ON t.record_id = wr.id
-                WHERE wr.date = ? AND t.status = '待审核'
-            ''', (filter_date,))
+            cursor.execute("SELECT COUNT(*) FROM work_records WHERE date = ?", (filter_date,))
+            total_works = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM work_records WHERE date = ? AND status = '待审核'", (filter_date,))
             pending_count = cursor.fetchone()[0]
-            cursor.execute('''
-                SELECT COUNT(*) FROM tasks t
-                JOIN work_records wr ON t.record_id = wr.id
-                WHERE wr.date = ? AND t.status = '已拒绝'
-            ''', (filter_date,))
+            cursor.execute("SELECT COUNT(*) FROM work_records WHERE date = ? AND status = '已拒绝'", (filter_date,))
             rejected_count = cursor.fetchone()[0]
         
-        return passed_count, total_tasks, pending_count, rejected_count
+        return passed_count, total_works, pending_count, rejected_count
 
     def get_all_dates(self):
         conn = self.get_connection()
@@ -180,25 +155,20 @@ class DatabaseManager:
         
         query = '''
             SELECT 
-                wr.rating,
-                COUNT(DISTINCT wr.id) as work_count,
-                COUNT(t.id) as task_count,
-                SUM(CASE WHEN t.status = '已通过' THEN 1 ELSE 0 END) as passed_count,
-                SUM(CASE WHEN t.status = '已拒绝' THEN 1 ELSE 0 END) as rejected_count,
-                SUM(CASE WHEN t.status = '待审核' THEN 1 ELSE 0 END) as pending_count
-            FROM work_records wr
-            LEFT JOIN tasks t ON wr.id = t.record_id
+                rating,
+                COUNT(DISTINCT id) as work_count
+            FROM work_records
             WHERE 1=1
         '''
         params = []
         
         if filter_date and filter_date != "全部日期":
-            query += " AND wr.date = ?"
+            query += " AND date = ?"
             params.append(filter_date)
         
         query += '''
-            GROUP BY wr.rating
-            ORDER BY wr.rating DESC
+            GROUP BY rating
+            ORDER BY rating DESC
         '''
         
         cursor.execute(query, params)
@@ -206,13 +176,9 @@ class DatabaseManager:
         
         rating_stats = {}
         for row in results:
-            rating, work_count, task_count, passed, rejected, pending = row
+            rating, work_count = row
             rating_stats[rating] = {
-                'work_count': work_count,
-                'task_count': task_count,
-                'passed': passed,
-                'rejected': rejected,
-                'pending': pending
+                'work_count': work_count
             }
         
         return rating_stats
@@ -223,24 +189,23 @@ class DatabaseManager:
         
         query = '''
             SELECT 
-                wr.date,
-                COUNT(DISTINCT wr.id) as work_count,
-                SUM(CASE WHEN t.status = '已通过' THEN 1 ELSE 0 END) as passed_count,
-                SUM(CASE WHEN t.status = '已拒绝' THEN 1 ELSE 0 END) as rejected_count,
-                SUM(CASE WHEN t.status = '待审核' THEN 1 ELSE 0 END) as pending_count
-            FROM work_records wr
-            INNER JOIN tasks t ON wr.id = t.record_id
+                date,
+                COUNT(DISTINCT id) as work_count,
+                SUM(CASE WHEN status = '已通过' THEN 1 ELSE 0 END) as passed_count,
+                SUM(CASE WHEN status = '已拒绝' THEN 1 ELSE 0 END) as rejected_count,
+                SUM(CASE WHEN status = '待审核' THEN 1 ELSE 0 END) as pending_count
+            FROM work_records
             WHERE 1=1
         '''
         params = []
         
         if filter_date and filter_date != "全部日期":
-            query += " AND wr.date = ?"
+            query += " AND date = ?"
             params.append(filter_date)
         
         query += '''
-            GROUP BY wr.date
-            ORDER BY wr.date DESC
+            GROUP BY date
+            ORDER BY date DESC
         '''
         
         cursor.execute(query, params)
@@ -260,35 +225,18 @@ class DatabaseManager:
         
         return date_stats
 
-    def delete_tasks(self, task_ids):
-        if not task_ids:
+    def delete_works(self, work_ids):
+        if not work_ids:
             return
         
         conn = self.get_connection()
         cursor = conn.cursor()
         
         try:
-            placeholders = ','.join(['?' for _ in task_ids])
-            
+            placeholders = ','.join(['?' for _ in work_ids])
             cursor.execute(f'''
-                SELECT DISTINCT record_id FROM tasks WHERE id IN ({placeholders})
-            ''', task_ids)
-            record_ids = [row[0] for row in cursor.fetchall()]
-            
-            cursor.execute(f'''
-                DELETE FROM tasks WHERE id IN ({placeholders})
-            ''', task_ids)
-            
-            for record_id in record_ids:
-                cursor.execute('''
-                    SELECT COUNT(*) FROM tasks WHERE record_id = ?
-                ''', (record_id,))
-                task_count = cursor.fetchone()[0]
-                
-                if task_count == 0:
-                    cursor.execute('''
-                        DELETE FROM work_records WHERE id = ?
-                    ''', (record_id,))
+                DELETE FROM work_records WHERE id IN ({placeholders})
+            ''', work_ids)
             
             conn.commit()
         except Exception as e:
@@ -300,27 +248,26 @@ class DatabaseManager:
         cursor = conn.cursor()
         
         query = '''
-            SELECT wr.id, wr.date, wr.rating, t.id, t.task_name, t.status
-            FROM tasks t
-            JOIN work_records wr ON t.record_id = wr.id
+            SELECT id, date, rating, task_count, work_name, status
+            FROM work_records
             WHERE 1=1
         '''
         params = []
         
         if filter_date and filter_date != "全部日期":
-            query += " AND wr.date = ?"
+            query += " AND date = ?"
             params.append(filter_date)
         if filter_status and filter_status != "全部状态":
-            query += " AND t.status = ?"
+            query += " AND status = ?"
             params.append(filter_status)
         
-        query += " ORDER BY wr.date DESC, t.id ASC"
+        query += " ORDER BY date DESC, id ASC"
         cursor.execute(query, params)
         data = cursor.fetchall()
         
         with open(file_path, 'w', newline='', encoding='utf-8-sig') as f:
             writer = csv.writer(f)
-            writer.writerow(['记录ID', '日期', '星级', '任务ID', '任务名称', '状态'])
+            writer.writerow(['记录ID', '日期', '星级', '小任务数', '工作名称', '状态'])
             for row in data:
                 writer.writerow(row)
 
@@ -339,13 +286,14 @@ class ShadowFrame(QFrame):
 
 
 class CardWidget(QWidget):
-    def __init__(self, task_id, task_name, status, date, rating, show_checkbox=False, parent=None):
+    def __init__(self, work_id, work_name, status, date, rating, task_count, show_checkbox=False, parent=None):
         super().__init__(parent)
-        self.task_id = task_id
-        self.task_name = task_name
+        self.work_id = work_id
+        self.work_name = work_name
         self.status = status
         self.date = date
         self.rating = rating
+        self.task_count = task_count
         self.show_checkbox = show_checkbox
         self.checkbox = None
         self.init_ui()
@@ -388,10 +336,15 @@ class CardWidget(QWidget):
         
         frame_layout.addLayout(header_layout)
         
-        task_label = QLabel(f"📝 {self.task_name}")
-        task_label.setFont(QFont("Microsoft YaHei", 11))
-        task_label.setWordWrap(True)
-        frame_layout.addWidget(task_label)
+        work_display = self.work_name if self.work_name else "（未命名工作）"
+        work_label = QLabel(f"📝 {work_display}")
+        work_label.setFont(QFont("Microsoft YaHei", 11))
+        work_label.setWordWrap(True)
+        frame_layout.addWidget(work_label)
+        
+        task_count_label = QLabel(f"📋 包含 {self.task_count} 个小任务")
+        task_count_label.setFont(QFont("Microsoft YaHei", 9))
+        frame_layout.addWidget(task_count_label)
         
         stars = "⭐" * self.rating + "☆" * (5 - self.rating) if self.rating > 0 else "☆☆☆☆☆"
         rating_label = QLabel(f"评级: {stars} ({self.rating}/5)")
@@ -409,15 +362,14 @@ class CardWidget(QWidget):
         if self.checkbox:
             self.checkbox.setChecked(checked)
     
-    def get_task_id(self):
-        return self.task_id
+    def get_work_id(self):
+        return self.work_id
 
 
 class WorkRecorderApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.db = DatabaseManager()
-        self.task_widgets = []  # 存储 (task_name_input, status_combo) 元组
         self.init_ui()
         self.refresh_all()
         
@@ -471,6 +423,36 @@ class WorkRecorderApp(QMainWindow):
             }
             QLineEdit:focus, QSpinBox:focus, QDateEdit:focus, QComboBox:focus {
                 border-color: #3498db;
+            }
+            QDateEdit {
+                min-width: 200px;
+            }
+            QCalendarWidget QToolButton {
+                color: #333333;
+                background-color: #ecf0f1;
+                border: none;
+                border-radius: 4px;
+                padding: 5px;
+                min-width: 60px;
+                font-size: 13px;
+            }
+            QCalendarWidget QToolButton:hover {
+                background-color: #3498db;
+                color: white;
+            }
+            QCalendarWidget QMenu {
+                background-color: white;
+                border: 1px solid #34495e;
+            }
+            QCalendarWidget QMenu::item {
+                padding: 5px 20px;
+            }
+            QCalendarWidget QMenu::item:selected {
+                background-color: #3498db;
+                color: white;
+            }
+            #qt_calendar_prevmonth, #qt_calendar_nextmonth {
+                min-width: 30px;
             }
             QGroupBox {
                 font-family: 'Microsoft YaHei';
@@ -550,10 +532,10 @@ class WorkRecorderApp(QMainWindow):
         self.today_passed_label.setStyleSheet("color: #27ae60; font-weight: bold;")
         row1_layout.addWidget(self.today_passed_label)
 
-        self.total_tasks_label = QLabel("📋 总任务数: 0")
-        self.total_tasks_label.setFont(QFont("Microsoft YaHei", 9))
-        self.total_tasks_label.setStyleSheet("color: #3498db; font-weight: bold;")
-        row1_layout.addWidget(self.total_tasks_label)
+        self.total_works_label = QLabel("📋 总工作数: 0")
+        self.total_works_label.setFont(QFont("Microsoft YaHei", 9))
+        self.total_works_label.setStyleSheet("color: #3498db; font-weight: bold;")
+        row1_layout.addWidget(self.total_works_label)
         
         row1_layout.addStretch()
         layout.addLayout(row1_layout)
@@ -615,7 +597,7 @@ class WorkRecorderApp(QMainWindow):
         self.date_edit.setCalendarPopup(True)
         self.date_edit.setDate(QDate.currentDate())
         self.date_edit.setDisplayFormat("yyyy-MM-dd")
-        self.date_edit.setMinimumWidth(150)
+        self.date_edit.setMinimumWidth(200)
         input_layout.addWidget(self.date_edit, 0, 1)
 
         input_layout.addWidget(QLabel("星级 (0-5):"), 0, 2)
@@ -624,24 +606,21 @@ class WorkRecorderApp(QMainWindow):
         self.rating_spin.setValue(3)
         input_layout.addWidget(self.rating_spin, 0, 3)
 
-        input_layout.addWidget(QLabel("任务数 (1-5):"), 1, 0)
+        input_layout.addWidget(QLabel("小任务数 (1-5):"), 1, 0)
         self.task_count_spin = QSpinBox()
         self.task_count_spin.setRange(1, 5)
         self.task_count_spin.setValue(1)
-        self.task_count_spin.valueChanged.connect(self.update_task_inputs)
         input_layout.addWidget(self.task_count_spin, 1, 1)
 
-        self.tasks_container = QWidget()
-        self.tasks_layout = QVBoxLayout(self.tasks_container)
-        self.tasks_layout.setContentsMargins(0, 0, 0, 0)
-        self.tasks_layout.setSpacing(8)
-        self.update_task_inputs()
-        input_layout.addWidget(self.tasks_container, 2, 0, 1, 4)
+        input_layout.addWidget(QLabel("工作名称:"), 1, 2)
+        self.work_name_input = QLineEdit()
+        self.work_name_input.setPlaceholderText("可选，小任务不记录")
+        input_layout.addWidget(self.work_name_input, 1, 3)
 
         submit_btn = QPushButton("✅ 提交记录")
         submit_btn.setMinimumHeight(40)
         submit_btn.clicked.connect(self.submit_record)
-        input_layout.addWidget(submit_btn, 3, 0, 1, 4)
+        input_layout.addWidget(submit_btn, 2, 0, 1, 4)
 
         layout.addWidget(input_group)
 
@@ -735,7 +714,7 @@ class WorkRecorderApp(QMainWindow):
         
         delete_selected_btn = QPushButton("🗑️ 删除选中")
         delete_selected_btn.setStyleSheet("background-color: #e74c3c; border-color: #c0392b;")
-        delete_selected_btn.clicked.connect(self.delete_selected_tasks)
+        delete_selected_btn.clicked.connect(self.delete_selected_works)
         action_layout.addWidget(delete_selected_btn)
         
         action_layout.addStretch()
@@ -752,53 +731,16 @@ class WorkRecorderApp(QMainWindow):
         layout.addWidget(history_group)
         return panel
 
-    def update_task_inputs(self):
-        for widget in self.task_widgets:
-            widget[0].deleteLater()
-            widget[1].deleteLater()
-            if widget[2]:
-                widget[2].deleteLater()
-        self.task_widgets.clear()
-
-        count = self.task_count_spin.value()
-        for i in range(count):
-            task_row = QWidget()
-            row_layout = QHBoxLayout(task_row)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(8)
-            
-            task_input = QLineEdit()
-            if i == 0:
-                task_input.setPlaceholderText("工作名称（可选）")
-            else:
-                task_input.setPlaceholderText(f"小任务 {i} 名称（可选）")
-            row_layout.addWidget(task_input, stretch=3)
-            
-            status_combo = QComboBox()
-            status_combo.addItems(['待审核', '已通过', '已拒绝'])
-            status_combo.setMinimumWidth(100)
-            row_layout.addWidget(status_combo, stretch=1)
-            
-            self.task_widgets.append((task_input, status_combo, task_row))
-            self.tasks_layout.addWidget(task_row)
-
     def submit_record(self):
         date = self.date_edit.date().toString("yyyy-MM-dd")
         rating = self.rating_spin.value()
         task_count = self.task_count_spin.value()
-        
-        tasks_data = []
-        for task_input, status_combo, _ in self.task_widgets:
-            task_name = task_input.text().strip()
-            task_status = status_combo.currentText()
-            tasks_data.append((task_name, task_status))
+        work_name = self.work_name_input.text().strip()
         
         try:
-            self.db.add_work_record(date, rating, task_count, tasks_data)
+            self.db.add_work_record(date, rating, task_count, work_name)
             QMessageBox.information(self, "成功", "工作记录已保存！")
-            for task_input, status_combo, _ in self.task_widgets:
-                task_input.clear()
-                status_combo.setCurrentIndex(0)
+            self.work_name_input.clear()
             self.refresh_all()
         except Exception as e:
             QMessageBox.critical(self, "错误", f"保存失败: {str(e)}")
@@ -904,14 +846,14 @@ class WorkRecorderApp(QMainWindow):
         filter_date = self.stats_date_filter.currentText() if hasattr(self, 'stats_date_filter') else None
         if filter_date == "全部日期":
             filter_date = "全部"
-        passed, total_tasks, pending, rejected = self.db.get_statistics(filter_date)
+        passed, total_works, pending, rejected = self.db.get_statistics(filter_date)
         
         if filter_date == "全部" or filter_date is None:
             self.today_passed_label.setText(f"✅ 通过: {passed}")
         else:
             self.today_passed_label.setText(f"✅ {filter_date} 通过: {passed}")
         
-        self.total_tasks_label.setText(f"📋 总任务数: {total_tasks}")
+        self.total_works_label.setText(f"📋 总工作数: {total_works}")
         self.pending_label.setText(f"⏳ 待审核: {pending}")
         self.rejected_label.setText(f"❌ 已拒绝: {rejected}")
         
@@ -961,17 +903,17 @@ class WorkRecorderApp(QMainWindow):
         for i in reversed(range(self.pending_list_layout.count())):
             self.pending_list_layout.itemAt(i).widget().setParent(None)
         
-        pending_tasks = self.db.get_pending_tasks()
+        pending_works = self.db.get_pending_works()
         
-        if not pending_tasks:
-            empty_label = QLabel("暂无待审核任务")
+        if not pending_works:
+            empty_label = QLabel("暂无待审核工作")
             empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty_label.setStyleSheet("color: #7f8c8d; font-size: 14px; padding: 30px;")
             self.pending_list_layout.addWidget(empty_label)
             return
         
-        for task in pending_tasks:
-            task_id, task_name, status, date, rating = task
+        for work in pending_works:
+            work_id, work_name, status, date, rating, task_count = work
             card_container = QWidget()
             card_layout = QVBoxLayout(card_container)
             card_layout.setContentsMargins(5, 5, 5, 5)
@@ -992,10 +934,15 @@ class WorkRecorderApp(QMainWindow):
             header_layout.addWidget(status_label)
             frame_layout.addLayout(header_layout)
             
-            task_label = QLabel(f"📝 {task_name}")
-            task_label.setFont(QFont("Microsoft YaHei", 10))
-            task_label.setWordWrap(True)
-            frame_layout.addWidget(task_label)
+            work_display = work_name if work_name else "（未命名工作）"
+            work_label = QLabel(f"📝 {work_display}")
+            work_label.setFont(QFont("Microsoft YaHei", 10))
+            work_label.setWordWrap(True)
+            frame_layout.addWidget(work_label)
+            
+            task_count_label = QLabel(f"📋 包含 {task_count} 个小任务")
+            task_count_label.setFont(QFont("Microsoft YaHei", 9))
+            frame_layout.addWidget(task_count_label)
             
             stars = "⭐" * rating + "☆" * (5 - rating) if rating > 0 else "☆☆☆☆☆"
             rating_label = QLabel(f"评级: {stars}")
@@ -1005,12 +952,12 @@ class WorkRecorderApp(QMainWindow):
             btn_layout = QHBoxLayout()
             pass_btn = QPushButton("✅ 通过")
             pass_btn.setStyleSheet("background-color: #27ae60; border-color: #1e8449;")
-            pass_btn.clicked.connect(lambda checked, tid=task_id: self.pass_task(tid))
+            pass_btn.clicked.connect(lambda checked, wid=work_id: self.pass_work(wid))
             btn_layout.addWidget(pass_btn)
             
             reject_btn = QPushButton("❌ 拒绝")
             reject_btn.setStyleSheet("background-color: #e74c3c; border-color: #c0392b;")
-            reject_btn.clicked.connect(lambda checked, tid=task_id: self.reject_task(tid))
+            reject_btn.clicked.connect(lambda checked, wid=work_id: self.reject_work(wid))
             btn_layout.addWidget(reject_btn)
             
             frame_layout.addLayout(btn_layout)
@@ -1029,7 +976,7 @@ class WorkRecorderApp(QMainWindow):
         if filter_status == "全部状态":
             filter_status = None
         
-        tasks = self.db.get_all_tasks(filter_date, filter_status)
+        works = self.db.get_all_works(filter_date, filter_status)
         
         stats_frame = ShadowFrame()
         stats_layout = QHBoxLayout(stats_frame)
@@ -1041,10 +988,10 @@ class WorkRecorderApp(QMainWindow):
             date_label.setFont(QFont("Microsoft YaHei", 10, QFont.Weight.Bold))
             stats_layout.addWidget(date_label)
         
-        passed_count = sum(1 for t in tasks if t[2] == '已通过')
-        rejected_count = sum(1 for t in tasks if t[2] == '已拒绝')
-        pending_count = sum(1 for t in tasks if t[2] == '待审核')
-        total_count = len(tasks)
+        passed_count = sum(1 for w in works if w[2] == '已通过')
+        rejected_count = sum(1 for w in works if w[2] == '已拒绝')
+        pending_count = sum(1 for w in works if w[2] == '待审核')
+        total_count = len(works)
         
         passed_label = QLabel(f"✅ 通过: {passed_count}")
         passed_label.setFont(QFont("Microsoft YaHei", 10))
@@ -1069,59 +1016,59 @@ class WorkRecorderApp(QMainWindow):
         stats_layout.addStretch()
         self.history_list_layout.addWidget(stats_frame)
         
-        if not tasks:
+        if not works:
             empty_label = QLabel("暂无历史记录")
             empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty_label.setStyleSheet("color: #7f8c8d; font-size: 14px; padding: 30px;")
             self.history_list_layout.addWidget(empty_label)
             return
         
-        for task in tasks:
-            task_id, task_name, status, date, rating = task
-            card = CardWidget(task_id, task_name, status, date, rating, show_checkbox=True)
+        for work in works:
+            work_id, work_name, status, date, rating, task_count = work
+            card = CardWidget(work_id, work_name, status, date, rating, task_count, show_checkbox=True)
             self.history_list_layout.addWidget(card)
 
-    def pass_task(self, task_id):
-        self.db.update_task_status(task_id, "已通过")
+    def pass_work(self, work_id):
+        self.db.update_work_status(work_id, "已通过")
         self.refresh_all()
 
-    def reject_task(self, task_id):
-        self.db.update_task_status(task_id, "已拒绝")
+    def reject_work(self, work_id):
+        self.db.update_work_status(work_id, "已拒绝")
         self.refresh_all()
 
     def pass_all_pending(self):
-        pending_tasks = self.db.get_pending_tasks()
-        if not pending_tasks:
-            QMessageBox.information(self, "提示", "没有待审核的任务")
+        pending_works = self.db.get_pending_works()
+        if not pending_works:
+            QMessageBox.information(self, "提示", "没有待审核的工作")
             return
         
         reply = QMessageBox.question(
-            self, "确认", f"确定要通过所有 {len(pending_tasks)} 个待审核任务吗？",
+            self, "确认", f"确定要通过所有 {len(pending_works)} 个待审核工作吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         
         if reply == QMessageBox.StandardButton.Yes:
-            for task in pending_tasks:
-                self.db.update_task_status(task[0], "已通过")
+            for work in pending_works:
+                self.db.update_work_status(work[0], "已通过")
             self.refresh_all()
-            QMessageBox.information(self, "成功", "所有待审核任务已通过")
+            QMessageBox.information(self, "成功", "所有待审核工作已通过")
 
     def reject_all_pending(self):
-        pending_tasks = self.db.get_pending_tasks()
-        if not pending_tasks:
-            QMessageBox.information(self, "提示", "没有待审核的任务")
+        pending_works = self.db.get_pending_works()
+        if not pending_works:
+            QMessageBox.information(self, "提示", "没有待审核的工作")
             return
         
         reply = QMessageBox.question(
-            self, "确认", f"确定要拒绝所有 {len(pending_tasks)} 个待审核任务吗？",
+            self, "确认", f"确定要拒绝所有 {len(pending_works)} 个待审核工作吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         
         if reply == QMessageBox.StandardButton.Yes:
-            for task in pending_tasks:
-                self.db.update_task_status(task[0], "已拒绝")
+            for work in pending_works:
+                self.db.update_work_status(work[0], "已拒绝")
             self.refresh_all()
-            QMessageBox.information(self, "成功", "所有待审核任务已拒绝")
+            QMessageBox.information(self, "成功", "所有待审核工作已拒绝")
 
     def toggle_select_all(self, state):
         try:
@@ -1137,26 +1084,26 @@ class WorkRecorderApp(QMainWindow):
                 elif hasattr(widget, 'set_checked') and hasattr(widget, 'is_checked'):
                     widget.set_checked(checked)
 
-    def delete_selected_tasks(self):
-        selected_task_ids = []
+    def delete_selected_works(self):
+        selected_work_ids = []
         for i in range(self.history_list_layout.count()):
             widget = self.history_list_layout.itemAt(i).widget()
             if widget and hasattr(widget, 'is_checked') and widget.is_checked():
-                selected_task_ids.append(widget.get_task_id())
+                selected_work_ids.append(widget.get_work_id())
         
-        if not selected_task_ids:
-            QMessageBox.information(self, "提示", "请先选择要删除的任务")
+        if not selected_work_ids:
+            QMessageBox.information(self, "提示", "请先选择要删除的工作")
             return
         
         reply = QMessageBox.question(
-            self, "确认", f"确定要删除选中的 {len(selected_task_ids)} 个任务吗？\n此操作不可恢复！",
+            self, "确认", f"确定要删除选中的 {len(selected_work_ids)} 个工作吗？\n此操作不可恢复！",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         
         if reply == QMessageBox.StandardButton.Yes:
             try:
-                self.db.delete_tasks(selected_task_ids)
-                QMessageBox.information(self, "成功", f"已删除 {len(selected_task_ids)} 个任务")
+                self.db.delete_works(selected_work_ids)
+                QMessageBox.information(self, "成功", f"已删除 {len(selected_work_ids)} 个工作")
                 self.refresh_all()
             except Exception as e:
                 QMessageBox.critical(self, "错误", f"删除失败: {str(e)}")
